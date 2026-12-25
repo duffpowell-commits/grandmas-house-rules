@@ -1,0 +1,31 @@
+name: Web build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Godot 4.8
+        run: |
+          curl -fL --retry 3 -o godot.zip https://github.com/godotengine/godot-builds/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip
+          unzip -q godot.zip
+          sudo install -m 755 Godot_v4.8-stable_linux.x86_64 /usr/local/bin/godot
+          godot --version
+      - name: Import and check scripts
+        run: |
+          godot --headless --path . --editor --quit
+          godot --headless --path . --quit-after 10
+      - name: Export web
+        run: |
+          mkdir -p build/web
+          godot --headless --path . --export-release Web build/web/index.html
+          test -s build/web/index.html
+          test -s build/web/index.wasm
+          test -s build/web/index.pck
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grandma-slice1-web
+          path: build/web/
