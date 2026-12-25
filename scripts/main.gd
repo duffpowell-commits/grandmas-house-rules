@@ -12,6 +12,10 @@ const BALL_DAMAGE := 16.0
 const MAX_HP := 100.0
 const ROLL_TIME := 0.24
 const ROLL_COOLDOWN := 1.1
+const A_CENTER := Vector2(302, 724)
+const A_RADIUS := 38.0
+const B_CENTER := Vector2(337, 801)
+const B_RADIUS := 32.0
 
 var phase := "menu"
 var player := Vector2(105, 485)
@@ -76,13 +80,26 @@ func _begin_fight() -> void:
 	cousin_roll_cd = 0.0
 	player_roll_timer = 0.0
 	cousin_roll_timer = 0.0
-	charge = 0.0
-	charging = false
+	_reset_action_input()
+	# A keyboard button held through the transition is not a new press.
+	previous_throw = Input.is_action_pressed("throw")
+	previous_dodge = Input.is_action_pressed("dodge")
 	balls.clear()
 	sparkles.clear()
 	elapsed = 0.0
 	ai_flip = 1.0
 	ai_flip_timer = 0.8
+
+func _reset_action_input() -> void:
+	charge = 0.0
+	charging = false
+	previous_throw = false
+	previous_dodge = false
+	a_touch_id = -1
+	b_touch_id = -1
+	joystick_id = -1
+	joystick_home = Vector2.ZERO
+	joystick_pos = Vector2.ZERO
 	joystick_vector = Vector2.ZERO
 
 func _update_fight(delta: float) -> void:
@@ -208,9 +225,7 @@ func _update_balls(delta: float) -> void:
 func _end_game(won: bool) -> void:
 	phase = "result"
 	result_text = "YOU WIN!" if won else "LITTLE COUSIN WINS"
-	charging = false
-	a_touch_id = -1
-	b_touch_id = -1
+	_reset_action_input()
 
 func _clamp_to_yard(at: Vector2) -> Vector2:
 	return Vector2(clampf(at.x, YARD.position.x + 17, YARD.end.x - 17), clampf(at.y, YARD.position.y + 17, YARD.end.y - 17))
@@ -261,10 +276,11 @@ func _touch_down(id: int, pos: Vector2) -> void:
 			joystick_home = Vector2(91, 755)
 			joystick_pos = pos
 			joystick_vector = ((pos - joystick_home) / 51.0).limit_length()
-		elif pos.y >= 685 and pos.x >= 257:
-			if pos.y < 767 and a_touch_id == -1:
+		elif pos.distance_squared_to(A_CENTER) <= A_RADIUS * A_RADIUS:
+			if a_touch_id == -1:
 				a_touch_id = id
-			elif b_touch_id == -1:
+		elif pos.distance_squared_to(B_CENTER) <= B_RADIUS * B_RADIUS:
+			if b_touch_id == -1:
 				b_touch_id = id
 
 func _touch_up(id: int) -> void:
@@ -363,11 +379,11 @@ func _draw_fight() -> void:
 	draw_arc(Vector2(91,755),54,0,TAU,32,Color("#356b88"),4)
 	draw_circle(Vector2(91,755),42,Color("#d8f6fb"))
 	draw_circle(Vector2(91,755)+joystick_vector*33.0,19,Color("#4c9aaf"))
-	draw_circle(Vector2(302,724),38,Color("#174a6a"))
-	draw_circle(Vector2(302,724),34,Color("#f9cf6a"))
+	draw_circle(A_CENTER,A_RADIUS,Color("#174a6a"))
+	draw_circle(A_CENTER,A_RADIUS - 4.0,Color("#f9cf6a"))
 	_draw_label("A",Vector2(302,733),31,Color("#1b4561"),HORIZONTAL_ALIGNMENT_CENTER)
-	draw_circle(Vector2(337,801),32,Color("#174a6a"))
-	draw_circle(Vector2(337,801),29,Color("#ee9a91"))
+	draw_circle(B_CENTER,B_RADIUS,Color("#174a6a"))
+	draw_circle(B_CENTER,B_RADIUS - 3.0,Color("#ee9a91"))
 	_draw_label("B",Vector2(337,809),26,Color("#1b4561"),HORIZONTAL_ALIGNMENT_CENTER)
 	_draw_label("MOVE",Vector2(90,703),14,Color("#1c5271"),HORIZONTAL_ALIGNMENT_CENTER)
 	_draw_label("THROW",Vector2(302,675),14,Color("#1c5271"),HORIZONTAL_ALIGNMENT_CENTER)
