@@ -1,12 +1,23 @@
-# Grandma's House Rules
+# Season's Beatings
 
-Private Godot 4.8 / GDScript snowball duels. Slice 1 contains one duel only: Little Cousin. All art is placeholder-only, see [PLACEHOLDERS.md](PLACEHOLDERS.md).
+Private Godot 4.8 / GDScript candidate. Keep the original repository and application identifiers for save compatibility. No release or submission.
 
-## Run
-Open `project.godot` in Godot 4.8 or run `godot --path . --editor` for import, then `godot --path .`. Browser build: `godot --headless --path . --export-release Web build/web/index.html` after an editor import. Do not publish or submit.
+## Play
+Select Play Ladder or Daily. Use WASD, arrows, D-pad or the left stick on screen to face and move. A (J, Z or Space) throws on release. Hold for greater size, speed, range and damage. B (K or X) rolls in your facing direction and cancels a charge. Enter advances cards, Tab selects daily or replay. Cards show the opponent perk and the rule shared by both players. Ice is the blue disk. Snowbanks block both players and shots unless No Hiding is active.
 
-## Controls
-WASD / D-pad or on-screen left joystick to move. J/Z/Space or A touch button: short tap throws; hold then release charges a larger, longer-ranged ball. K/X or B touch button: dodge roll. Aim follows facing. Keyboard controls work in the browser too.
+Little Cousin, Big Brother, Dad, Mom and Grandma each have one perk. The regular ladder starts with Slushy Snow, then samples four more rules without replacement. The three yards rotate in order. Both orientations preserve the same 358 by 520 playfield and simulation. A shared transform maps pointer and artwork positions.
 
-## Slice 1
-Title → Slushy Snow house-rule card → duel against Little Cousin (Happy Feet) → win/loss → title. Slushy Snow reduces speed for **both** players' snowballs. Happy Feet changes only Cousin's movement speed between throws. Both rules are **changeable draft proposals**, not permanent owner locks.
+## Local scores
+Each win gives 1000 points plus remaining HP rounded up and one point per whole second saved against 120 seconds. One win earns bronze, three silver and five gold. Results save at elimination or completion. Offline daily v1 uses the device UTC date. Replay retains the selected daily across midnight. Enter again from the menu to get a new daily. Versioned high scores live in user:// via replay.gd. Browser storage depends on site and browser settings. No leaderboard or network service.
+
+## Build and verify
+Use Godot 4.8 stable plus matching non-threaded Web templates. From the project root run
+
+    godot --headless --editor --quit
+    godot --headless --quit-after 10
+    godot --headless --script tests/smoke.gd
+    mkdir -p build/web
+    godot --headless --export-release Web build/web/index.html
+    python3 -m http.server --bind 127.0.0.1 --directory build/web 8080
+
+Visit http://127.0.0.1:8080/ locally. The smoke scene disables score writes. It tests real rival hits and a controlled close-range player path through all five rounds. It does not establish balance, real-device playability or cross-browser storage. See SOURCES.md for credits and SOURCE.sha256 for file hashes.

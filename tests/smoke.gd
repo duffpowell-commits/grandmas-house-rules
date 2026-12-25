@@ -286,6 +286,51 @@ func _test_rules() -> void:
 		var events := InputMap.action_get_events(action)
 		_check(events.size() >= 3 and events[0] is InputEventKey and events.back() is InputEventJoypadButton, "real key and gamepad binding "+action)
 
+func _test_inputs() -> void:
+	game._run_start(false)
+	game._begin_fight()
+	var key := InputEventKey.new()
+	key.physical_keycode = KEY_W
+	key.pressed = true
+	Input.parse_input_event(key.duplicate())
+	Input.flush_buffered_events()
+	_step(2)
+	_check(game.facing == Vector2.UP, "physical W")
+	key.pressed = false
+	Input.parse_input_event(key.duplicate())
+	Input.flush_buffered_events()
+	var button := InputEventJoypadButton.new()
+	button.button_index = JOY_BUTTON_DPAD_LEFT
+	button.pressed = true
+	Input.parse_input_event(button.duplicate())
+	Input.flush_buffered_events()
+	_step(2)
+	_check(game.facing == Vector2.LEFT, "D-pad left")
+	button.pressed = false
+	Input.parse_input_event(button.duplicate())
+	Input.flush_buffered_events()
+	_touch(6,Vector2(302,724),true)
+	_step(3)
+	_touch(6,Vector2(302,724),false)
+	_touch(7,Vector2(337,801),true)
+	_step(1)
+	_check(game.balls.is_empty() and not game.charging, "roll cancels simultaneous release")
+	_touch(7,Vector2(337,801),false)
+	game._begin_fight()
+	game._spawn_ball(game.cousin+Vector2(50,0),Vector2.RIGHT,false,0)
+	_step(1)
+	_check(game.cousin_roll_cd == 0, "no dodge for receding ball")
+	game._spawn_ball(game.cousin+Vector2(50,32),Vector2.LEFT,false,0)
+	_step(1)
+	_check(game.cousin_roll_cd == 0, "no dodge for off-axis miss")
+	game._begin_fight()
+	_touch(8,Vector2(91,755),true)
+	_touch(9,Vector2(302,724),true)
+	_step(1)
+	game.size = Vector2(844,390)
+	_check(game.a_touch_id == -1 and not game.charging and game.joystick_id == -1,"rotation clears input")
+	game.size = Vector2(390,844)
+
 func _run() -> void:
 	var packed := load("res://scenes/Main.tscn") as PackedScene
 	if packed == null:
@@ -293,6 +338,7 @@ func _run() -> void:
 		quit(1)
 		return
 	game = packed.instantiate()
+	game.persist_scores = false
 	root.add_child(game)
 	game.set_process(false)
 	await process_frame
@@ -314,6 +360,7 @@ func _run() -> void:
 	_test_player_win()
 	_test_ladder()
 	_test_rules()
+	_test_inputs()
 	game.queue_free()
 	if failures.is_empty():
 		print("LADDER SMOKE PASS: 30 pairings, cooldown, threat, cover, ice, gold, daily retry: menu/card/duel, equal slush, clean restart, touch circles at both sizes, tap/hold, aim, dodge, collision wins, menu return")

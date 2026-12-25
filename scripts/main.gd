@@ -1,13 +1,15 @@
 extends Control
 
-# Slice 1: all visuals are explicitly temporary shapes. No final assets.
+const Art := preload("res://scripts/art.gd")
+const FAMILY := preload("res://art/family.png")
+var hurt := [0.0,0.0]
+var release := [0.0,0.0]
+var moving := [false,false]
 const WIDTH := 390.0
 const HEIGHT := 844.0
 const YARD := Rect2(16, 155, 358, 520)
 const PLAYER_SPEED := 152.0
-const COUSIN_SPEED := 174.0 # HAPPY FEET: only this movement-speed knob differs.
 const BASE_BALL_SPEED := 240.0
-const SLUSH_MULTIPLIER := 0.68 # Rule applies equally to both combatants.
 const BALL_DAMAGE := 16.0
 const MAX_HP := 100.0
 const ROLL_TIME := 0.24
@@ -35,6 +37,7 @@ var cousin_roll_vector := Vector2.LEFT
 var charge := 0.0
 var charging := false
 var balls: Array[Dictionary] = []
+var bursts: Array[Dictionary] = []
 var sparkles: Array[Dictionary] = []
 var ai_flip := 1.0
 var ai_flip_timer := 1.0
@@ -75,6 +78,7 @@ var wins := 0
 var total := 0.0
 var won_round := false
 var record := ""
+var persist_scores := true
 var residue := 0.0
 var stats := []
 var coast := [0.0,0.0]
@@ -155,6 +159,9 @@ func _card(index: int) -> void:
 
 func _begin_fight() -> void:
 	residue = 0
+	hurt = [0.0,0.0]
+	release = [0.0,0.0]
+	moving = [false,false]
 	stats = Content.fighters(rule, stage)
 	coast = [0.0,0.0]
 	glide = [Vector2.ZERO, Vector2.ZERO]
@@ -176,6 +183,7 @@ func _begin_fight() -> void:
 	previous_throw = Input.is_action_pressed("throw")
 	previous_dodge = Input.is_action_pressed("dodge")
 	balls.clear()
+	bursts.clear()
 	sparkles.clear()
 	elapsed = 0.0
 	ai_flip = 1.0
@@ -197,6 +205,11 @@ func _reset_action_input() -> void:
 
 func _update_fight(delta: float) -> void:
 	elapsed += delta
+	var start := player
+	var other := cousin
+	for side in 2:
+		hurt[side] -= delta
+		release[side] -= delta
 	player_throw_cd = maxf(0.0, player_throw_cd - delta)
 	cousin_throw_cd = maxf(0.0, cousin_throw_cd - delta)
 	player_roll_cd = maxf(0.0, player_roll_cd - delta)
@@ -214,19 +227,20 @@ func _update_fight(delta: float) -> void:
 		player = _clamp_to_yard(next)
 		if not player.is_equal_approx(next):
 			coast[0] = 0.0
+	var dodge_down := Input.is_action_pressed("dodge") or b_touch_id != -1
+	var will_roll := (dodge_down or roll_press) and not previous_dodge and player_roll_cd <= 0.0
 	var throw_down := Input.is_action_pressed("throw") or a_touch_id != -1
 	if (throw_down or tap) and not previous_throw and player_roll_timer <= 0.0:
 		charging = true
 		charge = 0.0
 	if throw_down and charging:
 		charge = minf(1.0, charge + delta / float(stats[0].charge_s))
-	if not throw_down and (previous_throw or tap) and charging:
+	if not will_roll and not throw_down and (previous_throw or tap) and charging:
 		_player_throw()
 		charging = false
 		charge = 0.0
 	previous_throw = throw_down
-	var dodge_down := Input.is_action_pressed("dodge") or b_touch_id != -1
-	if (dodge_down or roll_press) and not previous_dodge and player_roll_cd <= 0.0:
+	if will_roll:
 		coast[0] = 0.0
 		player_roll_cd = ROLL_COOLDOWN
 		player_roll_timer = ROLL_TIME
@@ -238,7 +252,12 @@ func _update_fight(delta: float) -> void:
 	roll_press = false
 	_update_cousin(delta)
 	_separate()
+	moving = [player != start,cousin != other]
 	_update_balls(delta)
+	for i in range(bursts.size()-1,-1,-1):
+		bursts[i].time += delta
+		if bursts[i].time >= 0.24:
+			bursts.remove_at(i)
 	for i in range(sparkles.size() - 1, -1, -1):
 		sparkles[i]["life"] -= delta
 		if sparkles[i]["life"] <= 0.0:
@@ -309,7 +328,9 @@ func _update_cousin(delta: float) -> void:
 			cousin = _clamp_to_yard(cousin + _walk(desired.normalized(), 1, delta) * float(stats[1].walk_px_s) * delta)
 		for ball in balls:
 			if not ball["enemy"] and ball["pos"].distance_to(cousin) < 77.0 and cousin_roll_cd <= 0.0:
-				if ball["vel"].dot(cousin - ball["pos"]) > 0.0:
+				var velocity: Vector2 = ball.vel
+				var offset: Vector2 = cousin - ball.pos
+				if velocity.dot(offset) > 0.0 and absf(velocity.normalized().cross(offset)) < 13 + ball.radius:
 					coast[1] = 0.0
 					cousin_roll_cd = stats[1].roll_cd_s
 					cousin_roll_timer = ROLL_TIME
@@ -325,6 +346,7 @@ func _spawn_ball(origin: Vector2, direction: Vector2, from_cousin: bool, power: 
 	var dir := direction.normalized()
 	var tuning: Dictionary = stats[int(from_cousin)]
 	var speed := (BASE_BALL_SPEED + power * 72.0) * float(tuning.ball_speed_mul)
+	release[int(from_cousin)] = 0.165
 	balls.append({
 		"pos": origin + dir * 19.0,
 		"vel": dir * speed + Vector2(tuning.world_vx_add, 0),
@@ -357,6 +379,8 @@ func _update_balls(delta: float) -> void:
 				player_hp = maxf(0.0, player_hp - ball["damage"])
 				hit = true
 		if hit:
+			bursts.append({"at":ball.pos, "time":0.0})
+			hurt[0 if ball.enemy else 1] = 0.22
 			for j in range(7):
 				sparkles.append({"pos": ball["pos"] + Vector2(effects.randf_range(-15,15),effects.randf_range(-15,15)), "life": 0.22})
 		if hit or ball["life"] <= 0.0 or not YARD.grow(-3).has_point(ball["pos"]):
@@ -372,7 +396,8 @@ func _end_game(won: bool) -> void:
 	result_text = "YOU WIN!" if won else str(Content.RIVALS[stage].name).to_upper() + " WINS"
 	if not won or stage == 4:
 		medal = 3 if wins == 5 else (2 if wins >= 3 else (1 if wins >= 1 else 0))
-		record = _best() if Replay.record(save_key, points, medal) == OK else "Save unavailable"
+		if persist_scores:
+			record = _best() if Replay.record(save_key, points, medal) == OK else "Save unavailable"
 
 	_reset_action_input()
 
@@ -494,18 +519,33 @@ func _button(rect: Rect2, label: String, tint := GOLD) -> void:
 	draw_rect(Rect2(rect.position, Vector2(rect.size.x,4)),Color.WHITE)
 	_text(label, rect.get_center()+Vector2(0,7),21,INK,275)
 
+func _icon(key: String, center: Vector2, extent: Vector2, tint := Color.WHITE, fraction := 1.0) -> void:
+	if fraction <= 0:
+		return
+	var src: Rect2 = Art.ICONS[key]
+	var dst := Rect2(center - extent/2,extent)
+	src.size.x *= fraction
+	dst.size.x *= fraction
+	draw_texture_rect_region(Art.ATLAS,dst,src,tint)
+
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO,size), Color("#1a3663"))
 	draw_set_transform(origin,0,Vector2.ONE*zoom)
+	var index := 0 if phase == "menu" else yard
+	var scene: Texture2D = Art.WIDE[index] if wide else Art.PHONE[index]
+	var area := Rect2(Vector2.ZERO,Vector2(390,844))
+	if wide:
+		var ratio := YARD.size / Vector2(460,669)
+		area = Rect2(YARD.position - Vector2(410,26)*ratio,Vector2(1280,720)*ratio)
+	draw_texture_rect(scene,area,false)
 	if phase == "fight":
 		_draw_fight()
 	else:
-		draw_rect(Rect2(14,168,362,484), INK)
+		draw_rect(Rect2(14,168,362,484), Color("#101738ef"))
 		draw_rect(Rect2(14,168,362,7), ICE)
 		if phase == "menu":
 			_text("FAMILY   /   SNOWBALL CUP",Vector2(195,218),16,ICE)
-			_text("SEASON'S",Vector2(195,291),53)
-			_text("BEATINGS",Vector2(195,347),54,GOLD)
+			_icon("title",Vector2(195,298),Vector2(340,122))
 			_text("5 rivals   /   3 yards   /   6 house rules",Vector2(195,391))
 			_text(record,Vector2(195,425),16,ICE)
 			_button(PLAY, "PLAY LADDER")
@@ -514,6 +554,7 @@ func _draw() -> void:
 		elif phase == "card":
 			_text("%d / 5    •    %s    %s" % [stage+1, YARDS[yard],day],Vector2(195,211),16,ICE)
 			_text(Content.RIVALS[stage].name.to_upper(),Vector2(195,259),34)
+			draw_texture_rect_region(FAMILY,Rect2(19,237,64,64),Rect2(0,256*(stage+1),64,64))
 			_text(PERKS[stage],Vector2(195,291),21,PINK)
 			_text(Content.RIVALS[stage].card,Vector2(195,317),15)
 			_text("HOUSE RULE",Vector2(195,372),15,ICE)
@@ -522,69 +563,93 @@ func _draw() -> void:
 			_text("Move to aim   /   WASD or D-pad",Vector2(195,495),16,ICE)
 			_text("A (J) tap or hold & release   •   B (K) roll",Vector2(195,521),15)
 			_button(START, "START DUEL")
+			_text(("Daily v%d   /   " % manifest.version if daily else "") + record,Vector2(195,641),14,ICE)
 		else:
 			var advance := won_round and stage < 4
 			_text("ROUND %d   /   %s" % [stage+1,YARDS[yard]],Vector2(195,223),18,ICE)
 			_text("CUP CHAMPION" if wins == 5 else result_text,Vector2(195,287),35,GOLD)
 			_text("%d wins   •   %d points   •   %.1f s" % [wins, points, total],Vector2(195,337))
 			_text("Next: " + Content.RIVALS[stage+1].name if advance else MEDALS[medal],Vector2(195,386),24,ICE)
+			if not advance and medal > 0:
+				_icon(MEDALS[medal].to_lower(),Vector2(107,375),Vector2(32,40))
 			_text(record,Vector2(195,423),16)
 			_button(PLAY, "NEXT ROUND" if advance else "MENU")
 			if not advance:
 				_button(DAILY,"REPLAY DAILY" if daily else "PLAY AGAIN",ICE)
-	_text("PRIVATE  /  PLACEHOLDER ART",Vector2(195,694 if wide else 841),11,ICE)
 	draw_set_transform(Vector2.ZERO,0,Vector2.ONE)
 
 func _hp(at: Vector2, label: String, health: float, color: Color) -> void:
-	_text(label,at,17,Color.WHITE,147)
+	_text("%s  %d" % [label, ceili(health)],at,17,Color.WHITE,147)
 	for i in 5:
-		var rect := Rect2(at+Vector2(-71+i*29,10),Vector2(26,15))
-		draw_rect(rect.grow(2),INK)
-		rect.size.x *= clampf((health-i*20)/20,0,1)
-		draw_rect(rect,color)
+		var p := at+Vector2(-56+i*28,20)
+		_icon("empty",p,Vector2(28,20))
+		_icon("home" if color == ICE else "away",p,Vector2(28,20),Color.WHITE,clampf((health-i*20)/20,0,1))
 
 func _draw_fight() -> void:
 	var left := 195 - span/2 + 84 if wide else 91.0
 	var right := 390-left
+	if wide:
+		for x in [left,right]:
+			draw_rect(Rect2(x-80,184,160,158),Color("#0c173ce8"))
+	else:
+		draw_rect(Rect2(0,0,390,143),Color("#0c173cd9"))
 	_hp(Vector2(left,212 if wide else 37),"YOU",player_hp,ICE)
 	_hp(Vector2(right,212 if wide else 37),Content.RIVALS[stage].name.to_upper(),cousin_hp,PINK)
 	_text("%d / 5   •   %s" % [stage+1,YARDS[yard]],Vector2(left,295 if wide else 104),16,ICE,145)
 	_text(Content.RULES[rule].name,Vector2(left,325 if wide else 130),18,GOLD,145)
 	_text(PERKS[stage],Vector2(right,295 if wide else 104),16,PINK,145)
 	_text("%.1f s" % elapsed,Vector2(right,325 if wide else 130),17)
-	draw_rect(YARD.grow(4),INK)
-	draw_rect(YARD,[Color("#e2f8ff"),Color("#ffe3cc"),Color("#97acff")][yard])
+	draw_rect(YARD.grow(1), INK, false, 2)
 	if rule == 1:
 		draw_circle(YARD.get_center(),64,Color("#7adaff"))
 		draw_arc(YARD.get_center(),63,0,TAU,36,Color.WHITE,3)
-	for center in _cover():
-		draw_circle(center,18,INK)
-		draw_circle(center,15,Color("#9ab1d4"))
-		draw_circle(center-Vector2(0,4),13,Color.WHITE)
-	_draw_character(player,ICE,facing,player_roll_timer > 0)
-	_draw_character(cousin,PINK,cousin_facing,cousin_roll_timer > 0)
+	var banks := _cover()
+	for i in banks.size():
+		_icon("bank%d"%i,banks[i],Vector2(64,36))
+	for side in ([0,1] if player.y < cousin.y else [1,0]):
+		_actor(side)
 	for ball in balls:
 		draw_circle(ball.pos,ball.radius+2,PINK if ball.enemy else INK)
 		draw_circle(ball.pos,ball.radius,Color.WHITE)
 	for p in sparkles:
 		draw_rect(Rect2(p.pos,Vector2(4,4)),Color("#4982b6"))
-	draw_circle(_stick(),55,INK)
-	draw_circle(_stick(),50,Color("#426296"))
-	draw_circle(_stick()+joystick_vector*33,20,ICE)
-	draw_circle(_a(),A_RADIUS,INK)
-	draw_circle(_a(),A_RADIUS-4,GOLD if player_throw_cd <= 0 else Color.GRAY)
-	draw_circle(_b(),B_RADIUS,INK)
-	draw_circle(_b(),B_RADIUS-4,PINK if player_roll_cd <= 0 else Color.GRAY)
-	_text("A",_a()+Vector2(0,10),31,INK)
-	_text("B",_b()+Vector2(0,9),27,INK)
+	for fx in bursts:
+		_icon("burst%d"%mini(2,int(fx.time/0.08)),fx.at,Vector2(40,40))
+	_icon("stick",_stick(),Vector2(110,110))
+	_icon("thumb",_stick()+joystick_vector*33,Vector2(40,40))
+	_icon("A",_a(),Vector2.ONE*A_RADIUS*2,Color.WHITE if player_throw_cd <= 0 else Color.GRAY)
+	_icon("B",_b(),Vector2.ONE*B_RADIUS*2,Color.WHITE if player_roll_cd <= 0 else Color.GRAY)
 	var bar := Vector2(right-55,420) if wide else Vector2(159,750)
-	draw_rect(Rect2(bar,Vector2(90,9)),INK)
+	draw_rect(Rect2(bar-Vector2(4,28),Vector2(98,42)),INK)
+	draw_rect(Rect2(bar,Vector2(90,9)),Color("#44577c"))
 	draw_rect(Rect2(bar,Vector2(charge*90,9)),GOLD)
 	_text("CHARGE",bar+Vector2(45,-9),14)
-	_text("ROLL",_b()-Vector2(63,-5),14)
+	draw_rect(Rect2(_b()-Vector2(94,12),Vector2(55,24)),INK)
+	_text("ROLL",_b()-Vector2(66,-5),14)
 
-func _draw_character(at: Vector2, tint: Color, look: Vector2, rolling: bool) -> void:
-	draw_circle(at,16,INK)
-	draw_circle(at,13,Color.WHITE if rolling else tint)
-	draw_line(at, at+look*24, INK, 4)
-	draw_circle(at+look*24,3,GOLD)
+func _actor(side: int) -> void:
+	var at := player if side == 0 else cousin
+	var look := facing if side == 0 else cousin_facing
+	var roll := player_roll_timer if side == 0 else cousin_roll_timer
+	var direction := 0 if look.y >= 0 else 2
+	if absf(look.x) > absf(look.y):
+		direction = 1 if look.x >= 0 else 3
+	var row := (0 if side == 0 else stage + 1)*4 + direction
+	var frame := int(elapsed*2)%2
+	if roll > 0:
+		frame = 11 + clampi(int((ROLL_TIME-roll)*12.5),0,2)
+	elif hurt[side] > 0:
+		frame = 14 if hurt[side] > 0.125 else 15
+	elif release[side] > 0:
+		frame = 9 if release[side] > 0.10 else 10
+	elif side == 0 and charging:
+		frame = 8 if charge >= 1 else 6 + int(elapsed/0.15)%2
+	elif moving[side]:
+		frame = 2 + int(elapsed/0.095)%4
+	draw_circle(at+Vector2(0,5),13,Color("#42366382"))
+	var feet := (at+Vector2(0,13)).round()
+	draw_texture_rect_region(FAMILY, Rect2(feet-Vector2(32,58),Vector2(64,64)),Rect2(64*frame,64*row,64,64))
+	var tip := at + look*30
+	var normal := look.orthogonal()*6
+	draw_colored_polygon(PackedVector2Array([tip+look*6,tip-look*5+normal,tip-look*5-normal]),INK)
+	draw_colored_polygon(PackedVector2Array([tip+look*3,tip-look*4+normal*0.65,tip-look*4-normal*0.65]),GOLD if side == 0 else PINK)
