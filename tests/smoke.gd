@@ -30,12 +30,14 @@ func _touch(id: int, point: Vector2, pressed: bool) -> void:
 	var event := InputEventScreenTouch.new()
 	event.index = id
 	event.position = offset + point * scale
+	if game.size.x > game.size.y:
+		event.position = game.size * 0.5 + (point - Vector2(195,415)) * minf(game.size.x/730,game.size.y/560)
 	event.pressed = pressed
 	game._input(event)
 
 func _player_ball() -> Dictionary:
 	for ball in game.balls:
-		if ball["enemy"]:
+		if not ball["enemy"]:
 			return ball
 	_check(false, "expected a player projectile from normal throw input")
 	return {"vel": Vector2.ZERO, "radius": 0.0, "damage": 0.0, "life": 0.0}
@@ -91,20 +93,23 @@ func _test_hitboxes() -> void:
 		_begin()
 		game.size = viewport
 		# Points inside old rectangles but outside the visible circles, and off-canvas.
-		for point in [Vector2(260, 690), Vector2(340, 685), Vector2(260, 790), Vector2(385, 820), Vector2(400, 724)]:
+		var a := Vector2(302,724) if viewport.x < viewport.y else Vector2(195 + 1280.0/720*280 - 106,495)
+		var b := Vector2(337,801) if viewport.x < viewport.y else Vector2(195 + 1280.0/720*280 - 59,579)
+		for point in [a+Vector2(35,35),b-Vector2(30,30),Vector2(260, 690), Vector2(340, 685), Vector2(260, 790), Vector2(385, 820), Vector2(400, 724)]:
 			_touch(31, point, true)
 			_check(game.a_touch_id == -1 and game.b_touch_id == -1, "off-circle touch activated A/B at %s in %s" % [point, viewport])
 			_touch(31, point, false)
-		_touch(32, Vector2(302, 724), true)
+		_touch(32, a, true)
 		_check(game.a_touch_id == 32 and game.b_touch_id == -1, "visible A midpoint")
-		_touch(33, Vector2(303, 730), true)
+		_touch(33, a + Vector2(1,6), true)
 		_check(game.a_touch_id == 32 and game.b_touch_id == -1, "second A touch must not fall through to B")
-		_touch(34, Vector2(337, 801), true)
+		_touch(34, b, true)
 		_check(game.b_touch_id == 34, "visible B midpoint supports simultaneous A/B")
 		_touch(32, Vector2(302, 724), false)
 		_touch(34, Vector2(337, 801), false)
 
 func _test_charge_aim_and_roll() -> void:
+	game.size = Vector2(390,844)
 	_begin()
 	# Normal movement input establishes facing; firing takes place after movement stops.
 	Input.action_press("move_up")
@@ -165,7 +170,7 @@ func _test_ai_win() -> void:
 			break
 		_step(1)
 		for ball in game.balls:
-			if not ball["enemy"]:
+			if ball["enemy"]:
 				saw_projectile = true
 		if game.player_hp < before:
 			hits += 1
@@ -193,7 +198,93 @@ func _test_player_win() -> void:
 		_step(30)
 	_check(game.cousin_hp == 0.0 and game.phase == "result" and game.result_text == "YOU WIN!", "player projectiles must win controlled collision fixture")
 	game._touch_down(50, Vector2(195, 499))
-	_check(game.phase == "menu", "win returns to menu")
+	_check(game.phase == "card" and game.stage == 1, "win reaches Brother")
+
+func _test_ladder() -> void:
+	game._run_start(false)
+	for i in 5:
+		_check(game.stage == i and game.phase == "card", "ladder order")
+		game._touch_down(1,Vector2(195,580))
+		_check(game.yard == i % 3 and game.player_hp == 100, "fresh duel in rotated yard")
+		game.cousin_throw_cd = 999
+		game.cousin_roll_cd = 999
+		for shot in 8:
+			if game.phase != "fight":
+				break
+			game.cousin = game.player + Vector2.RIGHT * 28
+			game._touch_down(1,Vector2(302,724))
+			game._touch_up(1)
+			_step(31)
+		_check(game.won_round and game.wins == i + 1, "real shots clear round")
+		game._touch_down(1,Vector2(195,499))
+	_check(game.phase == "menu" and game.medal == 3 and game.points >= 5000,"gold and menu")
+	game._touch_down(1,Vector2(5,5))
+	_check(game.phase == "menu","outside PLAY ignored")
+	game._touch_down(1,Vector2(195,555))
+	_check(game.daily and game.phase == "card","daily menu")
+	var first: Dictionary = game.manifest.duplicate(true)
+	var samples := []
+	for attempt in 2:
+		game._begin_fight()
+		if attempt == 1:
+			for i in 48:
+				game.effects.randf()
+				game.deck.randf()
+		_step(111)
+		samples.append([game.rng.state,game.cousin,game.balls.duplicate(true),game.elapsed])
+		game._end_game(false)
+		game._touch_down(1,Vector2(195,555))
+	_check(samples[0] == samples[1] and first == game.manifest and game.points == 0,"daily replay independent of cosmetic and deck draws")
+
+func _test_rules() -> void:
+	game._run_start(false)
+	for r in 6:
+		for i in 5:
+			game.stage = i
+			game.rule = r
+			game._begin_fight()
+			for enemy in [false,true]:
+				game._spawn_ball(game.player, Vector2.UP, enemy, 0.5)
+				var ball: Dictionary = game.balls.pop_back()
+				var speed := 276 * (0.68 if r == 0 else (1.15 if r == 5 else 1.0))
+				_check(ball.vel.is_equal_approx(Vector2(30 if r == 2 else 0,-speed)), "symmetric speed and wind")
+				_check(ball.radius == 7 and ball.damage == (28.5 if enemy and i == 2 else 24.5),"Dad heavy only")
+				var spec: Dictionary = game.stats[int(enemy)]
+				_check(spec.charge_s == (0.8 if r == 3 else 1.0),"charge rate")
+				_check(spec.walk_px_s == (174 if enemy and i == 0 else 152),"Cousin speed")
+				_check(spec.throw_interval_mul == (0.85 if enemy and i == 3 else 1.0),"Mom interval")
+				_check(spec.aim_error_rad == (0.065 if enemy and i == 4 else 0.13),"Grandma aim")
+			game.cousin_roll_cd = 1.0
+			_step(1)
+			_check(is_equal_approx(game.cousin_roll_cd,1.0-DT),"one cooldown tick")
+			game.cousin_roll_cd = 0
+			game._spawn_ball(game.cousin-Vector2.RIGHT*65,Vector2.RIGHT,true,0)
+			_step(1)
+			_check(game.cousin_roll_cd == 0,"ignore own throw")
+			game._spawn_ball(game.cousin-Vector2.RIGHT*65,Vector2.RIGHT,false,0)
+			_step(1)
+			_check(game.cousin_roll_cd == (1.0 if i == 1 else 1.2),"dodge approaching player ball")
+	for y in 3:
+		game.yard = y
+		for r in [0,4]:
+			game.rule = r
+			game._begin_fight()
+			var center: Vector2 = game.Content.COVER[y][0]
+			_check((game._clamp_to_yard(center) == center) == (r == 4),"solid cover unless No Hiding")
+			game._spawn_ball(center-Vector2.RIGHT*39,Vector2.RIGHT,false,0)
+			game._update_balls(DT)
+			_check(game.balls.is_empty() == (r != 4),"projectile cover")
+	game.rule = 1
+	game._begin_fight()
+	game.player = game.YARD.get_center()
+	game._walk(Vector2.RIGHT,0,DT)
+	var distance := 0.0
+	for i in 15:
+		distance += game._walk(Vector2.ZERO,0,DT).x*152*DT
+	_check(absf(distance-12.16)<0.01,"linear coast ends after .16 s")
+	for action in ["move_left","move_right","move_up","move_down","throw","dodge"]:
+		var events := InputMap.action_get_events(action)
+		_check(events.size() >= 3 and events[0] is InputEventKey and events.back() is InputEventJoypadButton, "real key and gamepad binding "+action)
 
 func _run() -> void:
 	var packed := load("res://scenes/Main.tscn") as PackedScene
@@ -221,10 +312,12 @@ func _run() -> void:
 	_test_charge_aim_and_roll()
 	_test_ai_win()
 	_test_player_win()
+	_test_ladder()
+	_test_rules()
 	game.queue_free()
 	if failures.is_empty():
-		print("SLICE1 SMOKE PASS: menu/card/duel, equal slush, clean restart, touch circles at both sizes, tap/hold, aim, dodge, collision wins, menu return")
+		print("LADDER SMOKE PASS: 30 pairings, cooldown, threat, cover, ice, gold, daily retry: menu/card/duel, equal slush, clean restart, touch circles at both sizes, tap/hold, aim, dodge, collision wins, menu return")
 		quit(0)
 	else:
-		print("SLICE1 SMOKE FAIL: %d regression failures" % failures.size())
+		print("LADDER SMOKE FAIL: %d regression failures" % failures.size())
 		quit(1)

@@ -44,29 +44,120 @@ var joystick_pos := Vector2.ZERO
 var joystick_vector := Vector2.ZERO
 var a_touch_id := -1
 var b_touch_id := -1
-var touch_started := false
+
 var previous_throw := false
 var previous_dodge := false
 var result_text := ""
 var elapsed := 0.0
 var rng := RandomNumberGenerator.new()
 
+const Content = preload("res://scripts/content.gd")
+const Replay = preload("res://replay.gd")
+const MEDALS := ["Unranked","Bronze","Silver","Gold"]
+var manifest := {}
+var save_key := Replay.LADDER
+var points := 0
+var medal := 0
+const PLAY := Rect2(51,453,288,65)
+const DAILY := Rect2(51,535,288,55)
+const START := Rect2(51,558,288,58)
+var effects := RandomNumberGenerator.new()
+var deck := RandomNumberGenerator.new()
+var stage := 0
+var rule := 0
+var yard := 0
+
+var daily := false
+var day := ""
+var rules: Array = []
+var yards: Array = []
+var wins := 0
+var total := 0.0
+var won_round := false
+var record := ""
+var residue := 0.0
+var stats := []
+var coast := [0.0,0.0]
+var glide := [Vector2.ZERO, Vector2.ZERO]
+var tap := false
+var roll_press := false
+var wide := false
+var span := WIDTH
+var zoom := 1.0
+var origin := Vector2.ZERO
+
 func _ready() -> void:
+	get_window().title = "Season's Beatings"
+	effects.randomize()
+	deck.randomize()
+	record = _best()
+	_layout()
 	rng.randomize()
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_process(true)
 
 func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_reset_action_input()
 	if what == NOTIFICATION_RESIZED:
+		_layout()
+		_reset_action_input()
 		queue_redraw()
 
 func _process(delta: float) -> void:
-	delta = min(delta, 0.05)
 	if phase == "fight":
-		_update_fight(delta)
+		residue += minf(delta, 0.15)
+		while residue >= 1.0/60.0 and phase == "fight":
+			residue -= 1.0/60.0
+			_update_fight(1.0/60.0)
 	queue_redraw()
 
+func _run_start(is_daily: bool, replay := false) -> void:
+	daily = is_daily
+	if daily:
+		if not replay:
+			manifest = Replay.daily()
+		var streams := Replay.streams(manifest)
+		rng = streams.gameplay
+		effects = streams.cosmetic
+		deck = streams.deck
+		day = manifest.day
+		save_key = manifest.key
+		rules.clear()
+		yards.clear()
+		for entry in manifest.rounds:
+			rules.append(Replay.RULES.find(entry.rule_id))
+			yards.append(Content.YARD_IDS.find(Content.YARD_MAP[entry.yard_id]))
+	else:
+		day = ""
+		save_key = Replay.LADDER
+		rng.randomize()
+		deck.randomize()
+		effects.randomize()
+		rules = [0]
+		var pool := [1,2,3,4,5]
+		for i in 4:
+			rules.append(pool.pop_at(deck.randi_range(0, pool.size()-1)))
+		yards = [0,1,2,0,1]
+	points = 0
+	medal = 0
+	record = _best()
+	total = 0
+	wins = 0
+	_card(0)
+
+func _card(index: int) -> void:
+	stage = index
+	rule = rules[index]
+	yard = yards[index]
+	phase = "card"
+	_reset_action_input()
+
 func _begin_fight() -> void:
+	residue = 0
+	stats = Content.fighters(rule, stage)
+	coast = [0.0,0.0]
+	glide = [Vector2.ZERO, Vector2.ZERO]
 	phase = "fight"
 	player = Vector2(110, 475)
 	cousin = Vector2(278, 315)
@@ -91,6 +182,8 @@ func _begin_fight() -> void:
 	ai_flip_timer = 0.8
 
 func _reset_action_input() -> void:
+	tap = false
+	roll_press = false
 	charge = 0.0
 	charging = false
 	previous_throw = false
@@ -117,27 +210,34 @@ func _update_fight(delta: float) -> void:
 		player_roll_timer -= delta
 		player = _clamp_to_yard(player + player_roll_vector * 410.0 * delta)
 	else:
-		player = _clamp_to_yard(player + movement * PLAYER_SPEED * delta)
+		var next := player + _walk(movement, 0, delta) * PLAYER_SPEED * delta
+		player = _clamp_to_yard(next)
+		if not player.is_equal_approx(next):
+			coast[0] = 0.0
 	var throw_down := Input.is_action_pressed("throw") or a_touch_id != -1
-	if throw_down and not previous_throw and player_roll_timer <= 0.0:
+	if (throw_down or tap) and not previous_throw and player_roll_timer <= 0.0:
 		charging = true
 		charge = 0.0
 	if throw_down and charging:
-		charge = minf(1.0, charge + delta / 1.0)
-	if not throw_down and previous_throw and charging:
+		charge = minf(1.0, charge + delta / float(stats[0].charge_s))
+	if not throw_down and (previous_throw or tap) and charging:
 		_player_throw()
 		charging = false
 		charge = 0.0
 	previous_throw = throw_down
 	var dodge_down := Input.is_action_pressed("dodge") or b_touch_id != -1
-	if dodge_down and not previous_dodge and player_roll_cd <= 0.0:
+	if (dodge_down or roll_press) and not previous_dodge and player_roll_cd <= 0.0:
+		coast[0] = 0.0
 		player_roll_cd = ROLL_COOLDOWN
 		player_roll_timer = ROLL_TIME
 		player_roll_vector = movement.normalized() if movement.length() > 0.13 else facing
 		charging = false
 		charge = 0.0
 	previous_dodge = dodge_down
+	tap = false
+	roll_press = false
 	_update_cousin(delta)
+	_separate()
 	_update_balls(delta)
 	for i in range(sparkles.size() - 1, -1, -1):
 		sparkles[i]["life"] -= delta
@@ -154,6 +254,37 @@ func _player_throw() -> void:
 	var amount := charge
 	_spawn_ball(player, facing, false, amount)
 	player_throw_cd = 0.26 + amount * 0.45
+
+func _walk(direction: Vector2, side: int, delta: float) -> Vector2:
+	var at := player if side == 0 else cousin
+	if direction != Vector2.ZERO:
+		glide[side] = direction
+		coast[side] = stats[side].ice_coast_s if at.distance_to(YARD.get_center()) <= 64 else 0.0
+		return direction
+	if coast[side] <= 0:
+		return Vector2.ZERO
+	var t: float = coast[side]
+	var step := minf(t, delta)
+	coast[side] -= step
+	return glide[side] * ((t - step/2) / float(stats[side].ice_coast_s)) * step/delta
+
+func _best() -> String:
+	var best := Replay.best(save_key)
+	return "Best %d   /   %s" % [best.score, MEDALS[best.medal]]
+
+func _cover() -> Array:
+	return [] if rule == 4 else Content.COVER[yard]
+
+func _separate() -> void:
+	if player_roll_timer > 0 or cousin_roll_timer > 0:
+		return
+	var gap := cousin - player
+	if gap.length() < 26:
+		var axis := gap.normalized() if gap.length() > 0 else Vector2.RIGHT
+		coast = [0.0, 0.0]
+		var push := axis * (26 - gap.length()) / 2
+		player = _clamp_to_yard(player - push)
+		cousin = _clamp_to_yard(cousin + push)
 
 func _update_cousin(delta: float) -> void:
 	var toward := player - cousin
@@ -175,30 +306,31 @@ func _update_cousin(delta: float) -> void:
 			desired -= cousin_facing * 0.75
 		desired += Vector2(-cousin_facing.y, cousin_facing.x) * ai_flip * 0.8
 		if desired.length() > 0.01:
-			cousin = _clamp_to_yard(cousin + desired.normalized() * COUSIN_SPEED * delta)
+			cousin = _clamp_to_yard(cousin + _walk(desired.normalized(), 1, delta) * float(stats[1].walk_px_s) * delta)
 		for ball in balls:
-			if ball["enemy"] and ball["pos"].distance_to(cousin) < 77.0 and cousin_roll_cd <= 0.0:
+			if not ball["enemy"] and ball["pos"].distance_to(cousin) < 77.0 and cousin_roll_cd <= 0.0:
 				if ball["vel"].dot(cousin - ball["pos"]) > 0.0:
-					cousin_roll_cd = 2.4
+					coast[1] = 0.0
+					cousin_roll_cd = stats[1].roll_cd_s
 					cousin_roll_timer = ROLL_TIME
 					var evade := Vector2(-ball["vel"].y, ball["vel"].x).normalized() * ai_flip
 					cousin_roll_vector = evade
 					break
-	cousin_roll_cd = maxf(0.0, cousin_roll_cd - delta)
-	if cousin_throw_cd <= 0.0 and distance < 400:
-		var aim_error := rng.randf_range(-0.13, 0.13)
-		_spawn_ball(cousin, cousin_facing.rotated(aim_error), true, rng.randf_range(0.0, 0.65))
-		cousin_throw_cd = rng.randf_range(0.88, 1.42)
+	if cousin_throw_cd <= 0.0 and distance < 400 and cousin_roll_timer <= 0:
+		var aim_error := rng.randf_range(-stats[1].aim_error_rad, stats[1].aim_error_rad)
+		_spawn_ball(cousin, cousin_facing.rotated(aim_error), true, rng.randf_range(0.0, 0.65) / stats[1].charge_s)
+		cousin_throw_cd = rng.randf_range(0.88, 1.42) * stats[1].throw_interval_mul
 
 func _spawn_ball(origin: Vector2, direction: Vector2, from_cousin: bool, power: float) -> void:
 	var dir := direction.normalized()
-	var speed := (BASE_BALL_SPEED + power * 72.0) * SLUSH_MULTIPLIER
+	var tuning: Dictionary = stats[int(from_cousin)]
+	var speed := (BASE_BALL_SPEED + power * 72.0) * float(tuning.ball_speed_mul)
 	balls.append({
 		"pos": origin + dir * 19.0,
-		"vel": dir * speed,
-		"enemy": not from_cousin,
+		"vel": dir * speed + Vector2(tuning.world_vx_add, 0),
+		"enemy": from_cousin,
 		"radius": 5.0 + power * 4.0,
-		"damage": BALL_DAMAGE + power * 17.0,
+		"damage": (BALL_DAMAGE + power * 17.0) + (tuning.heavy_bonus if power >= 0.5 else 0),
 		"life": 0.9 + power * 0.75
 	})
 
@@ -206,9 +338,17 @@ func _update_balls(delta: float) -> void:
 	for i in range(balls.size() - 1, -1, -1):
 		var ball := balls[i]
 		ball["pos"] += ball["vel"] * delta
+		var blocked := false
+		for center in _cover():
+			if ball["pos"].distance_to(center) <= 18 + ball.radius:
+				blocked = true
+				break
+		if blocked:
+			balls.remove_at(i)
+			continue
 		ball["life"] -= delta
 		var hit := false
-		if ball["enemy"]:
+		if not ball["enemy"]:
 			if cousin_roll_timer <= 0.0 and ball["pos"].distance_to(cousin) < 13.0 + ball["radius"]:
 				cousin_hp = maxf(0.0, cousin_hp - ball["damage"])
 				hit = true
@@ -218,22 +358,48 @@ func _update_balls(delta: float) -> void:
 				hit = true
 		if hit:
 			for j in range(7):
-				sparkles.append({"pos": ball["pos"] + Vector2(rng.randf_range(-15,15),rng.randf_range(-15,15)), "life": 0.22})
+				sparkles.append({"pos": ball["pos"] + Vector2(effects.randf_range(-15,15),effects.randf_range(-15,15)), "life": 0.22})
 		if hit or ball["life"] <= 0.0 or not YARD.grow(-3).has_point(ball["pos"]):
 			balls.remove_at(i)
 
 func _end_game(won: bool) -> void:
 	phase = "result"
-	result_text = "YOU WIN!" if won else "LITTLE COUSIN WINS"
+	won_round = won
+	total += elapsed
+	if won:
+		wins += 1
+		points += 1000 + ceili(player_hp) + maxi(0, 120 - int(elapsed))
+	result_text = "YOU WIN!" if won else str(Content.RIVALS[stage].name).to_upper() + " WINS"
+	if not won or stage == 4:
+		medal = 3 if wins == 5 else (2 if wins >= 3 else (1 if wins >= 1 else 0))
+		record = _best() if Replay.record(save_key, points, medal) == OK else "Save unavailable"
+
 	_reset_action_input()
 
 func _clamp_to_yard(at: Vector2) -> Vector2:
+	for center in _cover():
+		var v: Vector2 = at - center
+		if v.length() < 31:
+			at = center + (v.normalized() if v.length() > 0 else Vector2.RIGHT) * 31
 	return Vector2(clampf(at.x, YARD.position.x + 17, YARD.end.x - 17), clampf(at.y, YARD.position.y + 17, YARD.end.y - 17))
 
+func _layout() -> void:
+	wide = size.x > size.y
+	zoom = maxf(0.001, minf(size.x / (730.0 if wide else WIDTH), size.y / (560.0 if wide else HEIGHT)))
+	span = minf(1100, size.x / zoom)
+	origin = size * 0.5 - YARD.get_center() * zoom if wide else (size - Vector2(WIDTH, HEIGHT)*zoom)*0.5
+
+func _stick() -> Vector2:
+	return Vector2(195 - span/2 + 85,560) if wide else Vector2(91,755)
+
+func _a() -> Vector2:
+	return Vector2(195 + span/2 - 106,495) if wide else A_CENTER
+
+func _b() -> Vector2:
+	return Vector2(195 + span/2 - 59,579) if wide else B_CENTER
+
 func _touch_pos(event_pos: Vector2) -> Vector2:
-	var scale := minf(size.x / WIDTH, size.y / HEIGHT)
-	var offset := (size - Vector2(WIDTH, HEIGHT) * scale) * 0.5
-	return (event_pos - offset) / scale
+	return (event_pos - origin) / zoom
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
@@ -255,33 +421,48 @@ func _input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and joystick_id == 1000:
 		joystick_pos = _touch_pos(event.position)
 		joystick_vector = ((joystick_pos - joystick_home) / 51.0).limit_length()
-	if event is InputEventKey and event.pressed and not event.echo:
-		if phase == "menu" and (event.keycode == KEY_ENTER or event.keycode == KEY_SPACE):
-			phase = "card"
-		elif phase == "card" and (event.keycode == KEY_ENTER or event.keycode == KEY_SPACE):
-			_begin_fight()
-		elif phase == "result" and (event.keycode == KEY_ENTER or event.keycode == KEY_SPACE):
-			phase = "menu"
+	if event is InputEventKey or event is InputEventJoypadButton:
+		if event.is_echo() or not event.is_pressed():
+			return
+		if phase == "fight":
+			tap = tap or event.is_action_pressed("throw")
+			roll_press = roll_press or event.is_action_pressed("dodge")
+		elif event.is_action_pressed("ui_accept") or event.is_action_pressed("throw"):
+			_touch_down(-2, START.get_center() if phase == "card" else PLAY.get_center())
+		elif event.is_action_pressed("dodge") or (event is InputEventKey and event.keycode == KEY_TAB):
+			_touch_down(-2, DAILY.get_center())
 
 func _touch_down(id: int, pos: Vector2) -> void:
 	if phase == "menu":
-		phase = "card"
+		if PLAY.has_point(pos) or DAILY.has_point(pos):
+			_run_start(DAILY.has_point(pos))
 	elif phase == "card":
-		_begin_fight()
+		if START.has_point(pos):
+			_begin_fight()
 	elif phase == "result":
-		phase = "menu"
+		if PLAY.has_point(pos):
+			if won_round and stage < 4:
+				_card(stage + 1)
+			else:
+				save_key = Replay.LADDER
+				record = _best()
+				phase = "menu"
+		elif DAILY.has_point(pos) and (not won_round or stage == 4):
+			_run_start(daily, daily)
 	elif phase == "fight":
-		if pos.y >= 676 and pos.x < 185 and joystick_id == -1:
+		if pos.distance_to(_stick()) <= 55 and joystick_id == -1:
 			joystick_id = id
-			joystick_home = Vector2(91, 755)
+			joystick_home = _stick()
 			joystick_pos = pos
 			joystick_vector = ((pos - joystick_home) / 51.0).limit_length()
-		elif pos.distance_squared_to(A_CENTER) <= A_RADIUS * A_RADIUS:
+		elif pos.distance_squared_to(_a()) <= A_RADIUS * A_RADIUS:
 			if a_touch_id == -1:
 				a_touch_id = id
-		elif pos.distance_squared_to(B_CENTER) <= B_RADIUS * B_RADIUS:
+				tap = true
+		elif pos.distance_squared_to(_b()) <= B_RADIUS * B_RADIUS:
 			if b_touch_id == -1:
 				b_touch_id = id
+				roll_press = true
 
 func _touch_up(id: int) -> void:
 	if id == joystick_id:
@@ -292,125 +473,118 @@ func _touch_up(id: int) -> void:
 	if id == b_touch_id:
 		b_touch_id = -1
 
+const INK := Color("#122041")
+const ICE := Color("#95fcff")
+const GOLD := Color("#ffdc54")
+const PINK := Color("#ff597a")
+const YARDS := ["Backyard", "Driveway", "Winter Street"]
+const PERKS := ["Happy Feet","Quick Roll","Heavy Hitter","Fast Release","Sharp Eye"]
+
+func _text(message: String, at: Vector2, pixels := 17, tint := Color.WHITE, limit := 325) -> void:
+	var font := ThemeDB.fallback_font
+	var w := font.get_string_size(message, HORIZONTAL_ALIGNMENT_LEFT, -1, pixels).x
+	while w > limit and pixels > 10:
+		pixels -= 1
+		w = font.get_string_size(message, HORIZONTAL_ALIGNMENT_LEFT, -1, pixels).x
+	draw_string(font, (at - Vector2(w/2,0)).round(), message, HORIZONTAL_ALIGNMENT_LEFT, -1, pixels, tint)
+
+func _button(rect: Rect2, label: String, tint := GOLD) -> void:
+	draw_rect(rect.grow(3), INK)
+	draw_rect(rect, tint)
+	draw_rect(Rect2(rect.position, Vector2(rect.size.x,4)),Color.WHITE)
+	_text(label, rect.get_center()+Vector2(0,7),21,INK,275)
+
 func _draw() -> void:
-	var scale := minf(size.x / WIDTH, size.y / HEIGHT)
-	var origin := (size - Vector2(WIDTH, HEIGHT) * scale) * 0.5
-	draw_set_transform(origin, 0.0, Vector2.ONE * scale)
-	draw_rect(Rect2(0,0,WIDTH,HEIGHT), Color("#d9f3fc"))
-	if phase == "menu":
-		_draw_menu()
-	elif phase == "card":
-		_draw_card()
-	elif phase == "fight":
+	draw_rect(Rect2(Vector2.ZERO,size), Color("#1a3663"))
+	draw_set_transform(origin,0,Vector2.ONE*zoom)
+	if phase == "fight":
 		_draw_fight()
 	else:
-		_draw_result()
-	_draw_label("PLACEHOLDER ART / NOT FINAL", Vector2(195, 835), 12, Color("#31516b"), HORIZONTAL_ALIGNMENT_CENTER)
-	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		draw_rect(Rect2(14,168,362,484), INK)
+		draw_rect(Rect2(14,168,362,7), ICE)
+		if phase == "menu":
+			_text("FAMILY   /   SNOWBALL CUP",Vector2(195,218),16,ICE)
+			_text("SEASON'S",Vector2(195,291),53)
+			_text("BEATINGS",Vector2(195,347),54,GOLD)
+			_text("5 rivals   /   3 yards   /   6 house rules",Vector2(195,391))
+			_text(record,Vector2(195,425),16,ICE)
+			_button(PLAY, "PLAY LADDER")
+			_button(DAILY, "DAILY   /   UTC", ICE)
+			_text("Enter or A   •   Tab or B for daily",Vector2(195,624),14)
+		elif phase == "card":
+			_text("%d / 5    •    %s    %s" % [stage+1, YARDS[yard],day],Vector2(195,211),16,ICE)
+			_text(Content.RIVALS[stage].name.to_upper(),Vector2(195,259),34)
+			_text(PERKS[stage],Vector2(195,291),21,PINK)
+			_text(Content.RIVALS[stage].card,Vector2(195,317),15)
+			_text("HOUSE RULE",Vector2(195,372),15,ICE)
+			_text(Content.RULES[rule].name,Vector2(195,410),31,GOLD)
+			_text(Content.RULES[rule].card,Vector2(195,440),15)
+			_text("Move to aim   /   WASD or D-pad",Vector2(195,495),16,ICE)
+			_text("A (J) tap or hold & release   •   B (K) roll",Vector2(195,521),15)
+			_button(START, "START DUEL")
+		else:
+			var advance := won_round and stage < 4
+			_text("ROUND %d   /   %s" % [stage+1,YARDS[yard]],Vector2(195,223),18,ICE)
+			_text("CUP CHAMPION" if wins == 5 else result_text,Vector2(195,287),35,GOLD)
+			_text("%d wins   •   %d points   •   %.1f s" % [wins, points, total],Vector2(195,337))
+			_text("Next: " + Content.RIVALS[stage+1].name if advance else MEDALS[medal],Vector2(195,386),24,ICE)
+			_text(record,Vector2(195,423),16)
+			_button(PLAY, "NEXT ROUND" if advance else "MENU")
+			if not advance:
+				_button(DAILY,"REPLAY DAILY" if daily else "PLAY AGAIN",ICE)
+	_text("PRIVATE  /  PLACEHOLDER ART",Vector2(195,694 if wide else 841),11,ICE)
+	draw_set_transform(Vector2.ZERO,0,Vector2.ONE)
 
-func _rect(rect: Rect2, color: Color) -> void:
-	draw_rect(rect, color)
-
-func _draw_label(message: String, where: Vector2, font_size: int, color: Color, align := HORIZONTAL_ALIGNMENT_LEFT) -> void:
-	var font := ThemeDB.fallback_font
-	var width := 0.0
-	if align == HORIZONTAL_ALIGNMENT_CENTER:
-		width = font.get_string_size(message, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x * 0.5
-	draw_string(font, Vector2(where.x - width, where.y), message, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, color)
-
-func _draw_button(label: String, rect: Rect2) -> void:
-	_rect(rect.grow(4), Color("#19354a"))
-	_rect(rect, Color("#ffda70"))
-	_draw_label(label, rect.get_center() + Vector2(0,7), 21, Color("#1f3949"), HORIZONTAL_ALIGNMENT_CENTER)
-
-func _draw_menu() -> void:
-	_rect(Rect2(24,185,342,440),Color("#274d69"))
-	_rect(Rect2(30,191,330,428),Color("#f6fdff"))
-	_draw_label("GRANDMA'S", Vector2(195,279), 38,Color("#1b4b67"), HORIZONTAL_ALIGNMENT_CENTER)
-	_draw_label("HOUSE RULES", Vector2(195,325), 37,Color("#1b4b67"), HORIZONTAL_ALIGNMENT_CENTER)
-	_draw_label("A SNOWBALL DUEL", Vector2(195,375), 19,Color("#367595"), HORIZONTAL_ALIGNMENT_CENTER)
-	_draw_button("PLAY",Rect2(85,453,220,66))
-	_draw_label("SLICE 1: LITTLE COUSIN",Vector2(195,573),16,Color("#23536d"), HORIZONTAL_ALIGNMENT_CENTER)
-	_draw_label("Tap PLAY / Enter",Vector2(195,698),17,Color("#21536c"), HORIZONTAL_ALIGNMENT_CENTER)
-
-func _draw_card() -> void:
-	_rect(Rect2(18,175,354,466), Color("#254c69"))
-	_rect(Rect2(24,181,342,454), Color("#ffffff"))
-	_draw_label("HOUSE RULE #1",Vector2(195,235),23,Color("#2c607c"),HORIZONTAL_ALIGNMENT_CENTER)
-	_draw_label("SLUSHY SNOW",Vector2(195,308),32,Color("#17405d"),HORIZONTAL_ALIGNMENT_CENTER)
-	_draw_label("Snowballs fly SLOWER",Vector2(195,355),19,Color("#305c75"),HORIZONTAL_ALIGNMENT_CENTER)
-	_draw_label("for BOTH fighters.",Vector2(195,384),19,Color("#305c75"),HORIZONTAL_ALIGNMENT_CENTER)
-	_rect(Rect2(40,420,310,2),Color("#c7dce8"))
-	_draw_label("LITTLE COUSIN PERK",Vector2(195,468),20,Color("#305c75"),HORIZONTAL_ALIGNMENT_CENTER)
-	_draw_label("HAPPY FEET",Vector2(195,506),29,Color("#d75e5a"),HORIZONTAL_ALIGNMENT_CENTER)
-	_draw_label("Moves faster between throws.",Vector2(195,542),17,Color("#305c75"),HORIZONTAL_ALIGNMENT_CENTER)
-	_draw_button("START DUEL",Rect2(85,568,220,50))
-	_draw_label("Tap card / Enter",Vector2(195,695),16,Color("#2b5b76"),HORIZONTAL_ALIGNMENT_CENTER)
+func _hp(at: Vector2, label: String, health: float, color: Color) -> void:
+	_text(label,at,17,Color.WHITE,147)
+	for i in 5:
+		var rect := Rect2(at+Vector2(-71+i*29,10),Vector2(26,15))
+		draw_rect(rect.grow(2),INK)
+		rect.size.x *= clampf((health-i*20)/20,0,1)
+		draw_rect(rect,color)
 
 func _draw_fight() -> void:
-	_rect(Rect2(0,0,390,148),Color("#1d4763"))
-	_draw_label("YOU",Vector2(21,33),17,Color.WHITE)
-	_draw_label("LITTLE COUSIN",Vector2(235,33),16,Color.WHITE)
-	_rect(Rect2(19,45,146,20),Color("#0e283e"))
-	_rect(Rect2(225,45,146,20),Color("#0e283e"))
-	_rect(Rect2(22,48,140.0 * player_hp / MAX_HP,14),Color("#63d4d1"))
-	_rect(Rect2(228,48,140.0 * cousin_hp / MAX_HP,14),Color("#ff8d86"))
-	_draw_label("SLUSHY SNOW  |  BOTH: SLOW BALLS",Vector2(195,91),15,Color("#e7faff"),HORIZONTAL_ALIGNMENT_CENTER)
-	_draw_label("COUSIN: HAPPY FEET",Vector2(195,119),14,Color("#ffdf95"),HORIZONTAL_ALIGNMENT_CENTER)
-	_rect(YARD.grow(4),Color("#286385"))
-	_rect(YARD,Color("#edfbfd"))
-	for x in range(6):
-		for y in range(9):
-			if (x+y) % 2 == 0:
-				_rect(Rect2(24 + x*60,162+y*56,56,52),Color("#e4f5f9"))
-	for x in range(9):
-		_rect(Rect2(21 + x*42,158,22,7),Color("#81b5c8"))
-		_rect(Rect2(21 + x*42,662,22,7),Color("#81b5c8"))
-	_draw_tree(Vector2(49,214))
-	_draw_tree(Vector2(343,618))
-	_draw_character(player,Color("#58bccc"),facing,player_roll_timer > 0.0)
-	_draw_character(cousin,Color("#f27f7c"),cousin_facing,cousin_roll_timer > 0.0)
+	var left := 195 - span/2 + 84 if wide else 91.0
+	var right := 390-left
+	_hp(Vector2(left,212 if wide else 37),"YOU",player_hp,ICE)
+	_hp(Vector2(right,212 if wide else 37),Content.RIVALS[stage].name.to_upper(),cousin_hp,PINK)
+	_text("%d / 5   •   %s" % [stage+1,YARDS[yard]],Vector2(left,295 if wide else 104),16,ICE,145)
+	_text(Content.RULES[rule].name,Vector2(left,325 if wide else 130),18,GOLD,145)
+	_text(PERKS[stage],Vector2(right,295 if wide else 104),16,PINK,145)
+	_text("%.1f s" % elapsed,Vector2(right,325 if wide else 130),17)
+	draw_rect(YARD.grow(4),INK)
+	draw_rect(YARD,[Color("#e2f8ff"),Color("#ffe3cc"),Color("#97acff")][yard])
+	if rule == 1:
+		draw_circle(YARD.get_center(),64,Color("#7adaff"))
+		draw_arc(YARD.get_center(),63,0,TAU,36,Color.WHITE,3)
+	for center in _cover():
+		draw_circle(center,18,INK)
+		draw_circle(center,15,Color("#9ab1d4"))
+		draw_circle(center-Vector2(0,4),13,Color.WHITE)
+	_draw_character(player,ICE,facing,player_roll_timer > 0)
+	_draw_character(cousin,PINK,cousin_facing,cousin_roll_timer > 0)
 	for ball in balls:
-		_rect(Rect2(ball["pos"] - Vector2.ONE * (ball["radius"]+2),Vector2.ONE*(ball["radius"]+2)*2),Color("#377ba0"))
-		_rect(Rect2(ball["pos"] - Vector2.ONE * ball["radius"],Vector2.ONE*ball["radius"]*2),Color("#ffffff"))
+		draw_circle(ball.pos,ball.radius+2,PINK if ball.enemy else INK)
+		draw_circle(ball.pos,ball.radius,Color.WHITE)
 	for p in sparkles:
-		_rect(Rect2(p["pos"],Vector2(4,4)),Color("#7bcbdc"))
-	_rect(Rect2(0,680,390,150),Color("#b3e4f2"))
-	draw_arc(Vector2(91,755),54,0,TAU,32,Color("#356b88"),4)
-	draw_circle(Vector2(91,755),42,Color("#d8f6fb"))
-	draw_circle(Vector2(91,755)+joystick_vector*33.0,19,Color("#4c9aaf"))
-	draw_circle(A_CENTER,A_RADIUS,Color("#174a6a"))
-	draw_circle(A_CENTER,A_RADIUS - 4.0,Color("#f9cf6a"))
-	_draw_label("A",Vector2(302,733),31,Color("#1b4561"),HORIZONTAL_ALIGNMENT_CENTER)
-	draw_circle(B_CENTER,B_RADIUS,Color("#174a6a"))
-	draw_circle(B_CENTER,B_RADIUS - 3.0,Color("#ee9a91"))
-	_draw_label("B",Vector2(337,809),26,Color("#1b4561"),HORIZONTAL_ALIGNMENT_CENTER)
-	_draw_label("MOVE",Vector2(90,703),14,Color("#1c5271"),HORIZONTAL_ALIGNMENT_CENTER)
-	_draw_label("THROW",Vector2(302,675),14,Color("#1c5271"),HORIZONTAL_ALIGNMENT_CENTER)
-	_draw_label("ROLL",Vector2(260,808),14,Color("#1c5271"),HORIZONTAL_ALIGNMENT_CENTER)
-	_rect(Rect2(192,775,67,12),Color("#315974"))
-	_rect(Rect2(194,777,63*charge,8),Color("#f5bd57"))
+		draw_rect(Rect2(p.pos,Vector2(4,4)),Color("#4982b6"))
+	draw_circle(_stick(),55,INK)
+	draw_circle(_stick(),50,Color("#426296"))
+	draw_circle(_stick()+joystick_vector*33,20,ICE)
+	draw_circle(_a(),A_RADIUS,INK)
+	draw_circle(_a(),A_RADIUS-4,GOLD if player_throw_cd <= 0 else Color.GRAY)
+	draw_circle(_b(),B_RADIUS,INK)
+	draw_circle(_b(),B_RADIUS-4,PINK if player_roll_cd <= 0 else Color.GRAY)
+	_text("A",_a()+Vector2(0,10),31,INK)
+	_text("B",_b()+Vector2(0,9),27,INK)
+	var bar := Vector2(right-55,420) if wide else Vector2(159,750)
+	draw_rect(Rect2(bar,Vector2(90,9)),INK)
+	draw_rect(Rect2(bar,Vector2(charge*90,9)),GOLD)
+	_text("CHARGE",bar+Vector2(45,-9),14)
+	_text("ROLL",_b()-Vector2(63,-5),14)
 
-func _draw_tree(at: Vector2) -> void:
-	_rect(Rect2(at+Vector2(-5,2),Vector2(10,17)),Color("#a16c54"))
-	_rect(Rect2(at+Vector2(-18,-14),Vector2(36,25)),Color("#46b2aa"))
-	_rect(Rect2(at+Vector2(-11,-19),Vector2(23,7)),Color.WHITE)
-
-func _draw_character(at: Vector2, color: Color, look: Vector2, rolling: bool) -> void:
-	var alpha := 0.5 if rolling else 1.0
-	var col := color
-	col.a = alpha
-	_rect(Rect2(at+Vector2(-13,11),Vector2(27,8)),Color(0.28,0.53,0.64,0.45))
-	_rect(Rect2(at-Vector2(15,15),Vector2(30,30)),Color("#224b64"))
-	_rect(Rect2(at-Vector2(12,12),Vector2(24,24)),col)
-	_rect(Rect2(at+Vector2(-7,-4),Vector2(5,5)),Color("#173d56"))
-	_rect(Rect2(at+Vector2(3,-4),Vector2(5,5)),Color("#173d56"))
-	_rect(Rect2(at + look*15.0 - Vector2(3,3),Vector2(6,6)),Color("#ffffff"))
-
-func _draw_result() -> void:
-	_rect(Rect2(24,211,342,380),Color("#1f4e6c"))
-	_rect(Rect2(31,218,328,366),Color("#f9feff"))
-	_draw_label(result_text,Vector2(195,325),26,Color("#204e6a"),HORIZONTAL_ALIGNMENT_CENTER)
-	_draw_label("YOU: %d  |  COUSIN: %d" % [ceili(player_hp), ceili(cousin_hp)],Vector2(195,384),17,Color("#3a6780"),HORIZONTAL_ALIGNMENT_CENTER)
-	_draw_button("BACK TO MENU",Rect2(74,462,242,61))
-	_draw_label("Tap / Enter",Vector2(195,655),17,Color("#285d79"),HORIZONTAL_ALIGNMENT_CENTER)
+func _draw_character(at: Vector2, tint: Color, look: Vector2, rolling: bool) -> void:
+	draw_circle(at,16,INK)
+	draw_circle(at,13,Color.WHITE if rolling else tint)
+	draw_line(at, at+look*24, INK, 4)
+	draw_circle(at+look*24,3,GOLD)
