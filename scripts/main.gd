@@ -90,7 +90,20 @@ var span := WIDTH
 var zoom := 1.0
 var origin := Vector2.ZERO
 
+var ai_rest := 0.0
+var ai_hold := 0.0
+var ai_charge := 0.0
+var ai_goal := 0.0
+var ai_throws := 0
+var action_pixels: Image
+const CHECKPOINT := "user://ghr_continue_v1"
+const CONTINUE_RECT := Rect2(51,598,288,44)
+var saved := {}
+
 func _ready() -> void:
+	action_pixels = Art.ATLAS.get_image()
+	if persist_scores:
+		saved = _load_checkpoint()
 	get_window().title = "Season's Beatings"
 	effects.randomize()
 	deck.randomize()
@@ -116,7 +129,60 @@ func _process(delta: float) -> void:
 			_update_fight(1.0/60.0)
 	queue_redraw()
 
-func _run_start(is_daily: bool, replay := false) -> void:
+func _load_checkpoint() -> Dictionary:
+	var file := FileAccess.open(CHECKPOINT,FileAccess.READ)
+	if file == null or file.get_length() > 2048:
+		return {}
+	var digest := file.get_line()
+	var body := file.get_line()
+	if body.sha256_text() != digest:
+		return {}
+	var data = JSON.parse_string(body)
+	if not data is Dictionary or data.is_empty():
+		return {}
+	if data.get("key","") not in [Replay.LADDER, Replay.daily().key]:
+		return {}
+	if not data.get("rules") is Array or data.rules.size() != 5:
+		return {}
+	for entry in data.rules:
+		if entry not in [0.0,1.0,2.0,3.0,4.0,5.0]:
+			return {}
+	if data.get("wins",0) not in [1.0,2.0,3.0,4.0] or not str(data.get("state","")).is_valid_int():
+		return {}
+	if not data.get("points") is float or not data.get("total") is float:
+		return {}
+	return data
+
+func _save_checkpoint(advance: bool) -> void:
+	if not persist_scores:
+		return
+	saved = {}
+	if advance:
+		saved = {"key":save_key,"wins":wins,"points":points,"total":total,"state":str(rng.state),"rules":rules.duplicate()}
+	var body := JSON.stringify(saved)
+	var file := FileAccess.open(CHECKPOINT,FileAccess.WRITE)
+	if file == null or not file.store_line(body.sha256_text()) or not file.store_line(body):
+		record = "Continue unavailable"
+
+func _continue_run() -> void:
+	var checkpoint := _load_checkpoint()
+	if checkpoint.is_empty():
+		saved = {}
+		return
+	_run_start(checkpoint.key != Replay.LADDER,false,true)
+	if not daily:
+		for i in 5:
+			rules[i] = int(checkpoint.rules[i])
+	wins = int(checkpoint.wins)
+	points = int(checkpoint.points)
+	medal = 2 if wins >= 3 else 1
+	total = checkpoint.total
+	rng.state = int(checkpoint.state)
+	_card(wins)
+
+func _run_start(is_daily: bool, replay := false, resuming := false) -> void:
+	if not resuming and not saved.is_empty():
+		_save_checkpoint(false)
 	daily = is_daily
 	if daily:
 		if not replay:
@@ -173,7 +239,12 @@ func _begin_fight() -> void:
 	player_hp = MAX_HP
 	cousin_hp = MAX_HP
 	player_throw_cd = 0.0
-	cousin_throw_cd = 0.65
+	cousin_throw_cd = 1.07 - 0.065 * stage
+	ai_hold = 0.0
+	ai_charge = 0.0
+	ai_goal = 0.0
+	ai_rest = 0.0
+	ai_throws = 0
 	player_roll_cd = 0.0
 	cousin_roll_cd = 0.0
 	player_roll_timer = 0.0
@@ -187,15 +258,15 @@ func _begin_fight() -> void:
 	sparkles.clear()
 	elapsed = 0.0
 	ai_flip = 1.0
-	ai_flip_timer = 0.8
+	ai_flip_timer = 0.5
 
 func _reset_action_input() -> void:
 	tap = false
 	roll_press = false
 	charge = 0.0
 	charging = false
-	previous_throw = false
-	previous_dodge = false
+	previous_throw = Input.is_action_pressed("throw")
+	previous_dodge = Input.is_action_pressed("dodge")
 	a_touch_id = -1
 	b_touch_id = -1
 	joystick_id = -1
@@ -310,37 +381,68 @@ func _update_cousin(delta: float) -> void:
 	var distance := toward.length()
 	if distance > 0.01:
 		cousin_facing = toward.normalized()
-	ai_flip_timer -= delta
-	if ai_flip_timer <= 0.0:
-		ai_flip *= -1.0
-		ai_flip_timer = rng.randf_range(0.75, 1.65)
-	if cousin_roll_timer > 0.0:
+	ai_rest = maxf(0, ai_rest-delta)
+	if cousin_roll_timer > 0:
 		cousin_roll_timer -= delta
 		cousin = _clamp_to_yard(cousin + cousin_roll_vector * 390.0 * delta)
-	else:
-		var desired := Vector2.ZERO
-		if distance > 178:
-			desired += cousin_facing * 0.85
-		elif distance < 107:
-			desired -= cousin_facing * 0.75
-		desired += Vector2(-cousin_facing.y, cousin_facing.x) * ai_flip * 0.8
-		if desired.length() > 0.01:
-			cousin = _clamp_to_yard(cousin + _walk(desired.normalized(), 1, delta) * float(stats[1].walk_px_s) * delta)
-		for ball in balls:
-			if not ball["enemy"] and ball["pos"].distance_to(cousin) < 77.0 and cousin_roll_cd <= 0.0:
-				var velocity: Vector2 = ball.vel
-				var offset: Vector2 = cousin - ball.pos
-				if velocity.dot(offset) > 0.0 and absf(velocity.normalized().cross(offset)) < 13 + ball.radius:
-					coast[1] = 0.0
-					cousin_roll_cd = stats[1].roll_cd_s
-					cousin_roll_timer = ROLL_TIME
-					var evade := Vector2(-ball["vel"].y, ball["vel"].x).normalized() * ai_flip
-					cousin_roll_vector = evade
-					break
-	if cousin_throw_cd <= 0.0 and distance < 400 and cousin_roll_timer <= 0:
+		return
+	# Telegraph before release. Both fighters gain the same charge per second.
+	if ai_goal <= 0 and cousin_throw_cd <= 0 and distance < 400 and ai_rest <= 0:
+		ai_goal = rng.randf_range(0.48,0.65)
+		ai_charge = 0.0
+		ai_hold = 0.0
+	var desired := Vector2.ZERO
+	if ai_goal > 0:
+		ai_hold += delta
+		ai_charge = minf(1,ai_charge + delta / float(stats[1].charge_s))
+	elif ai_rest <= 0:
+		ai_flip_timer -= delta
+		if ai_flip_timer <= 0:
+			ai_flip *= -1
+			ai_flip_timer = rng.randf_range(0.42,0.69)
+			ai_rest = (0.55 - stage*0.065) if ai_throws == 0 else 0.39 - stage*0.04
+		elif ai_throws == 0:
+			if distance > 96:
+				desired = cousin_facing
+		else:
+			if distance > 170:
+				desired += cousin_facing
+			elif distance < 88:
+				desired -= cousin_facing * 0.55
+			desired += cousin_facing.orthogonal() * ai_flip * 0.72
+	var target := cousin + _walk(desired.normalized(),1,delta) * float(stats[1].walk_px_s) * delta
+	cousin = _clamp_to_yard(target)
+	if not target.is_equal_approx(cousin):
+		coast[1] = 0.0
+	if ai_goal > 0 and ai_charge >= ai_goal:
 		var aim_error := rng.randf_range(-stats[1].aim_error_rad, stats[1].aim_error_rad)
-		_spawn_ball(cousin, cousin_facing.rotated(aim_error), true, rng.randf_range(0.0, 0.65) / stats[1].charge_s)
-		cousin_throw_cd = rng.randf_range(0.88, 1.42) * stats[1].throw_interval_mul
+		_spawn_ball(cousin,cousin_facing.rotated(aim_error),true,ai_charge)
+		ai_throws += 1
+		ai_goal = 0
+		ai_charge = 0
+		ai_hold = 0
+		ai_rest = 0.98 - stage*0.14
+		cousin_throw_cd = rng.randf_range(1.60,2.00) * (1.0 - stage*0.065) * stats[1].throw_interval_mul
+	elif ai_goal <= 0 and ai_rest <= 0 and cousin_roll_cd <= 0:
+		_consider_roll()
+
+func _consider_roll() -> void:
+	# One decision per incoming shot. No repeated rolls of the dice every tick.
+	for ball in balls:
+		if ball.enemy or ball.get("seen",false):
+			continue
+		var velocity: Vector2 = ball.vel
+		var offset: Vector2 = cousin - ball.pos
+		if offset.length() > 77 or velocity.dot(offset) <= 0 or absf(velocity.normalized().cross(offset)) >= 13 + ball.radius:
+			continue
+		ball.seen = true
+		if offset.length() < 34 or rng.randf() >= 0.16 + stage*0.065:
+			continue
+		coast[1] = 0.0
+		cousin_roll_cd = stats[1].roll_cd_s
+		cousin_roll_timer = ROLL_TIME
+		cousin_roll_vector = velocity.orthogonal().normalized() * ai_flip
+		break
 
 func _spawn_ball(origin: Vector2, direction: Vector2, from_cousin: bool, power: float) -> void:
 	var dir := direction.normalized()
@@ -394,11 +496,10 @@ func _end_game(won: bool) -> void:
 		wins += 1
 		points += 1000 + ceili(player_hp) + maxi(0, 120 - int(elapsed))
 	result_text = "YOU WIN!" if won else str(Content.RIVALS[stage].name).to_upper() + " WINS"
-	if not won or stage == 4:
-		medal = 3 if wins == 5 else (2 if wins >= 3 else (1 if wins >= 1 else 0))
-		if persist_scores:
-			record = _best() if Replay.record(save_key, points, medal) == OK else "Save unavailable"
-
+	medal = 3 if wins == 5 else (2 if wins >= 3 else (1 if wins >= 1 else 0))
+	if persist_scores:
+		record = _best() if Replay.record(save_key, points, medal) == OK else "Save unavailable"
+		_save_checkpoint(won and stage < 4)
 	_reset_action_input()
 
 func _clamp_to_yard(at: Vector2) -> Vector2:
@@ -452,14 +553,25 @@ func _input(event: InputEvent) -> void:
 		if phase == "fight":
 			tap = tap or event.is_action_pressed("throw")
 			roll_press = roll_press or event.is_action_pressed("dodge")
+		elif phase == "menu" and not saved.is_empty() and event.is_action_pressed("ui_accept"):
+			_continue_run()
 		elif event.is_action_pressed("ui_accept") or event.is_action_pressed("throw"):
 			_touch_down(-2, START.get_center() if phase == "card" else PLAY.get_center())
 		elif event.is_action_pressed("dodge") or (event is InputEventKey and event.keycode == KEY_TAB):
 			_touch_down(-2, DAILY.get_center())
 
+func _button_hit(pos: Vector2, key: String, center: Vector2, radius: float) -> bool:
+	var uv := (pos-center)/(2*radius)+Vector2(0.5,0.5)
+	if not Rect2(0,0,1,1).has_point(uv):
+		return false
+	var region: Rect2 = Art.ICONS[key]
+	return action_pixels.get_pixelv(Vector2i(region.position + uv*region.size)).a > 0.5
+
 func _touch_down(id: int, pos: Vector2) -> void:
 	if phase == "menu":
-		if PLAY.has_point(pos) or DAILY.has_point(pos):
+		if CONTINUE_RECT.has_point(pos) and not saved.is_empty():
+			_continue_run()
+		elif PLAY.has_point(pos) or DAILY.has_point(pos):
 			_run_start(DAILY.has_point(pos))
 	elif phase == "card":
 		if START.has_point(pos):
@@ -480,11 +592,11 @@ func _touch_down(id: int, pos: Vector2) -> void:
 			joystick_home = _stick()
 			joystick_pos = pos
 			joystick_vector = ((pos - joystick_home) / 51.0).limit_length()
-		elif pos.distance_squared_to(_a()) <= A_RADIUS * A_RADIUS:
+		elif _button_hit(pos,"A",_a(),A_RADIUS):
 			if a_touch_id == -1:
 				a_touch_id = id
 				tap = true
-		elif pos.distance_squared_to(_b()) <= B_RADIUS * B_RADIUS:
+		elif _button_hit(pos,"B",_b(),B_RADIUS):
 			if b_touch_id == -1:
 				b_touch_id = id
 				roll_press = true
@@ -538,6 +650,11 @@ func _draw() -> void:
 		var ratio := YARD.size / Vector2(460,669)
 		area = Rect2(YARD.position - Vector2(410,26)*ratio,Vector2(1280,720)*ratio)
 	draw_texture_rect(scene,area,false)
+	if wide and index == 0:
+		# Cover the three small colour blocks with adjacent clean snow, retaining source bytes.
+		var patch := Rect2(1040,456,74,28)
+		var factor := area.size / scene.get_size()
+		draw_texture_rect_region(scene,Rect2(area.position+patch.position*factor,patch.size*factor),Rect2(1040,424,74,28))
 	if phase == "fight":
 		_draw_fight()
 	else:
@@ -550,7 +667,10 @@ func _draw() -> void:
 			_text(record,Vector2(195,425),16,ICE)
 			_button(PLAY, "PLAY LADDER")
 			_button(DAILY, "DAILY   /   UTC", ICE)
-			_text("Enter or A   •   Tab or B for daily",Vector2(195,624),14)
+			if saved.is_empty():
+				_text("Enter or A   •   Tab or B for daily",Vector2(195,624),14)
+			else:
+				_button(CONTINUE_RECT,"CONTINUE   /   %d OF 5" % (int(saved.wins)+1), Color.WHITE)
 		elif phase == "card":
 			_text("%d / 5    •    %s    %s" % [stage+1, YARDS[yard],day],Vector2(195,211),16,ICE)
 			_text(Content.RIVALS[stage].name.to_upper(),Vector2(195,259),34)
@@ -642,6 +762,8 @@ func _actor(side: int) -> void:
 		frame = 14 if hurt[side] > 0.125 else 15
 	elif release[side] > 0:
 		frame = 9 if release[side] > 0.10 else 10
+	elif side == 1 and ai_goal > 0:
+		frame = 8 if ai_charge > ai_goal * 0.8 else 6 + int(ai_hold/0.15)%2
 	elif side == 0 and charging:
 		frame = 8 if charge >= 1 else 6 + int(elapsed/0.15)%2
 	elif moving[side]:
@@ -649,7 +771,13 @@ func _actor(side: int) -> void:
 	draw_circle(at+Vector2(0,5),13,Color("#42366382"))
 	var feet := (at+Vector2(0,13)).round()
 	draw_texture_rect_region(FAMILY, Rect2(feet-Vector2(32,58),Vector2(64,64)),Rect2(64*frame,64*row,64,64))
+	if side == 1 and ai_goal > 0:
+		var bar := Vector2(at.x-21,maxf(YARD.position.y+3,at.y-52))
+		draw_rect(Rect2(bar,Vector2(42,8)),INK)
+		draw_rect(Rect2(bar+Vector2(2,2),Vector2(38*ai_charge/ai_goal,4)),GOLD)
 	var tip := at + look*30
-	var normal := look.orthogonal()*6
-	draw_colored_polygon(PackedVector2Array([tip+look*6,tip-look*5+normal,tip-look*5-normal]),INK)
-	draw_colored_polygon(PackedVector2Array([tip+look*3,tip-look*4+normal*0.65,tip-look*4-normal*0.65]),GOLD if side == 0 else PINK)
+	var normal := look.orthogonal()
+	for layer in 3:
+		var radius := 11.0 - layer*2.5
+		var color: Color = [Color.WHITE,INK,GOLD if side == 0 else PINK][layer]
+		draw_colored_polygon(PackedVector2Array([tip+look*radius,tip-look*radius+normal*radius,tip-look*radius-normal*radius]),color)

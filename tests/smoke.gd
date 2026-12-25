@@ -2,6 +2,8 @@ extends SceneTree
 
 # Fixed-tick logic regressions; real browser/device acceptance remains independent.
 const DT := 1.0 / 60.0
+var dodges := 0
+var seen := 0
 var failures: Array[String] = []
 var game: Control
 
@@ -99,6 +101,15 @@ func _test_hitboxes() -> void:
 			_touch(31, point, true)
 			_check(game.a_touch_id == -1 and game.b_touch_id == -1, "off-circle touch activated A/B at %s in %s" % [point, viewport])
 			_touch(31, point, false)
+		_touch(35,a+Vector2(-30,-27),true)
+		_touch(36,b+Vector2(-21,-27),true)
+		_check(game.a_touch_id == 35 and game.b_touch_id == 36,"opaque badge hits in "+str(viewport))
+		_touch(35,a,false)
+		_touch(36,b,false)
+		for blank in [a-Vector2(37,37),b-Vector2(31,31),a+Vector2(31,28),b+Vector2(27,28)]:
+			_touch(37,blank,true)
+			_check(game.a_touch_id == -1 and game.b_touch_id == -1,"transparent corners")
+			_touch(37,blank,false)
 		_touch(32, a, true)
 		_check(game.a_touch_id == 32 and game.b_touch_id == -1, "visible A midpoint")
 		_touch(33, a + Vector2(1,6), true)
@@ -254,6 +265,7 @@ func _test_rules() -> void:
 				_check(spec.walk_px_s == (174 if enemy and i == 0 else 152),"Cousin speed")
 				_check(spec.throw_interval_mul == (0.85 if enemy and i == 3 else 1.0),"Mom interval")
 				_check(spec.aim_error_rad == (0.065 if enemy and i == 4 else 0.13),"Grandma aim")
+			game.rng.seed = 1234 + r*5 + i
 			game.cousin_roll_cd = 1.0
 			_step(1)
 			_check(is_equal_approx(game.cousin_roll_cd,1.0-DT),"one cooldown tick")
@@ -263,7 +275,17 @@ func _test_rules() -> void:
 			_check(game.cousin_roll_cd == 0,"ignore own throw")
 			game._spawn_ball(game.cousin-Vector2.RIGHT*65,Vector2.RIGHT,false,0)
 			_step(1)
-			_check(game.cousin_roll_cd == (1.0 if i == 1 else 1.2),"dodge approaching player ball")
+			_check(game.balls.back().get("seen",false),"incoming threat considered")
+			seen += 1
+			if game.cousin_roll_cd > 0:
+				dodges += 1
+				_check(game.cousin_roll_cd == (1.0 if i == 1 else 1.2),"dodge interval")
+			else:
+				var state: int = game.rng.state
+				_step(1)
+				_check(game.rng.state == state,"no second roll decision for same shot")
+	_check(dodges > 0 and dodges < seen,"AI sometimes declines and sometimes rolls")
+	print("Accepted dodges ",dodges," / ",seen)
 	for y in 3:
 		game.yard = y
 		for r in [0,4]:
@@ -331,6 +353,77 @@ func _test_inputs() -> void:
 	_check(game.a_touch_id == -1 and not game.charging and game.joystick_id == -1,"rotation clears input")
 	game.size = Vector2(390,844)
 
+func _test_corrections() -> void:
+	game._run_start(false)
+	game.rule = 1
+	_begin()
+	# AI naturally moves toward center, brakes after its opening stride.
+	while game.ai_flip_timer >= DT and game.elapsed < 0.6:
+		_step(1)
+	var initial: Vector2 = game.cousin
+	_step(10)
+	var end: Vector2 = game.cousin
+	_step(3)
+	print("Rival coast ",initial.distance_to(end))
+	_check(absf(initial.distance_to(end)-174*0.08)<0.02 and end == game.cousin,"AI ice coast and stop")
+	_begin()
+	Input.action_press("move_right")
+	Input.action_press("move_up")
+	_step(30)
+	Input.action_release("move_right")
+	Input.action_release("move_up")
+	initial = game.player
+	_step(10)
+	end = game.player
+	_step(2)
+	print("Player coast ",initial.distance_to(end))
+	_check(absf(initial.distance_to(end)-152*0.08)<0.02 and end == game.player,"player ice coast and stop")
+	var delays := []
+	for r in [4,3]:
+		game.rule = r
+		_begin()
+		for i in 120:
+			_step(1)
+			if game.ai_goal > 0:
+				break
+		_check(game.ai_goal > 0 and game.balls.is_empty(),"visible charge before first shot")
+		_touch(44,game._a(),true)
+		_step(12)
+		_check(absf(game.charge - (0.25 if r == 3 else 0.2))<0.001,"actual player hold")
+		_check(absf(game.ai_charge - 13*DT*(1.25 if r == 3 else 1.0))<0.001,"actual rival hold")
+		for i in 60:
+			_step(1)
+			if game.ai_throws == 1:
+				break
+		_check(game.ai_throws == 1 and game.balls.back().enemy,"real timed rival throw")
+		delays.append(game.elapsed)
+	_check(delays[1] < delays[0]-0.07,"same target charged earlier")
+	print("Release seconds normal / Quick Hands ",delays)
+	for action in ["throw","dodge"]:
+		_begin()
+		var key := InputEventKey.new()
+		key.physical_keycode = KEY_J if action == "throw" else KEY_K
+		key.pressed = true
+		Input.parse_input_event(key.duplicate())
+		Input.flush_buffered_events()
+		game.size = Vector2(844,390)
+		_step(3)
+		_check(not game.charging and game.player_roll_timer == 0, "held across resize "+action)
+		key.pressed = false
+		Input.parse_input_event(key.duplicate())
+		Input.flush_buffered_events()
+		_step(1)
+		_check(game.balls.is_empty(),"no ghost release")
+		key.pressed = true
+		Input.parse_input_event(key.duplicate())
+		Input.flush_buffered_events()
+		_step(1)
+		_check(game.charging if action == "throw" else game.player_roll_timer > 0,"fresh press "+action)
+		key.pressed = false
+		Input.parse_input_event(key.duplicate())
+		Input.flush_buffered_events()
+		game.size = Vector2(390,844)
+
 func _run() -> void:
 	var packed := load("res://scenes/Main.tscn") as PackedScene
 	if packed == null:
@@ -361,6 +454,7 @@ func _run() -> void:
 	_test_ladder()
 	_test_rules()
 	_test_inputs()
+	_test_corrections()
 	game.queue_free()
 	if failures.is_empty():
 		print("LADDER SMOKE PASS: 30 pairings, cooldown, threat, cover, ice, gold, daily retry: menu/card/duel, equal slush, clean restart, touch circles at both sizes, tap/hold, aim, dodge, collision wins, menu return")
