@@ -14,6 +14,12 @@ jobs:
           unzip -q godot.zip
           sudo install -m 755 Godot_v4.8-stable_linux.x86_64 /usr/local/bin/godot
           godot --version
+      - name: Install Web export templates
+        run: |
+          curl -fL --retry 3 -o templates.tpz https://github.com/godotengine/godot-builds/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz
+          mkdir -p "$HOME/.local/share/godot/export_templates/4.8.stable"
+          unzip -j -o templates.tpz 'templates/web_nothreads_debug.zip' 'templates/web_nothreads_release.zip' -d "$HOME/.local/share/godot/export_templates/4.8.stable"
+          test -s "$HOME/.local/share/godot/export_templates/4.8.stable/web_nothreads_release.zip"
       - name: Import and check scripts
         run: |
           godot --headless --path . --editor --quit
