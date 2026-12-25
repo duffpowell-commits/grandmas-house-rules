@@ -104,7 +104,7 @@ func _ready() -> void:
 	action_pixels = Art.ATLAS.get_image()
 	if persist_scores:
 		saved = _load_checkpoint()
-	get_window().title = "Season's Beatings"
+	get_window().title = "The Winter We Keep"
 	effects.randomize()
 	deck.randomize()
 	record = _best()
@@ -662,7 +662,7 @@ func _draw() -> void:
 		draw_rect(Rect2(14,168,362,7), ICE)
 		if phase == "menu":
 			_text("FAMILY   /   SNOWBALL CUP",Vector2(195,218),16,ICE)
-			_icon("title",Vector2(195,298),Vector2(340,122))
+			draw_texture_rect(preload("res://art/winter-title.svg"),Rect2(25,237,340,122),false)
 			_text("5 rivals   /   3 yards   /   6 house rules",Vector2(195,391))
 			_text(record,Vector2(195,425),16,ICE)
 			_button(PLAY, "PLAY LADDER")
