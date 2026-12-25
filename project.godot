@@ -1,0 +1,28 @@
+config_version=5
+
+[application]
+config/name="Grandma's House Rules"
+run/main_scene="res://scenes/Main.tscn"
+config/features=PackedStringArray("4.8", "GL Compatibility")
+
+[display]
+window/size/viewport_width=390
+window/size/viewport_height=844
+window/stretch/mode="canvas_items"
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/default_filters/use_nearest_mipmap_filter=false
+textures/canvas_textures/default_texture_filter=0
+
+[input_devices]
+pointing/emulate_mouse_from_touch=false
+
+[input]
+move_left={"deadzone":0.2,"events":[{"type":"InputEventKey","physical_keycode":65},{"type":"InputEventKey","physical_keycode":4194319}]}
+move_right={"deadzone":0.2,"events":[{"type":"InputEventKey","physical_keycode":68},{"type":"InputEventKey","physical_keycode":4194321}]}
+move_up={"deadzone":0.2,"events":[{"type":"InputEventKey","physical_keycode":87},{"type":"InputEventKey","physical_keycode":4194320}]}
+move_down={"deadzone":0.2,"events":[{"type":"InputEventKey","physical_keycode":83},{"type":"InputEventKey","physical_keycode":4194322}]}
+throw={"deadzone":0.2,"events":[{"type":"InputEventKey","physical_keycode":74},{"type":"InputEventKey","physical_keycode":90},{"type":"InputEventKey","physical_keycode":32}]}
+dodge={"deadzone":0.2,"events":[{"type":"InputEventKey","physical_keycode":75},{"type":"InputEventKey","physical_keycode":88}]}
