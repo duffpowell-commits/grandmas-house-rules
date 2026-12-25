@@ -24,6 +24,8 @@ jobs:
         run: |
           godot --headless --path . --editor --quit
           godot --headless --path . --quit-after 10
+      - name: Duel state smoke (headless)
+        run: godot --headless --path . --script res://tests/smoke.gd
       - name: Export web
         run: |
           mkdir -p build/web
@@ -31,7 +33,9 @@ jobs:
           test -s build/web/index.html
           test -s build/web/index.wasm
           test -s build/web/index.pck
-      - uses: actions/upload-artifact@v4
+      - name: Upload private web artifact (quota may block)
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
         with:
           name: grandma-slice1-web
           path: build/web/
