@@ -19,6 +19,9 @@ const A_RADIUS := 38.0
 const B_CENTER := Vector2(337, 801)
 const B_RADIUS := 32.0
 
+# Throw also confirms menus. Require a quiet gap after the winning volley.
+const VICTORY_THROW_GAP := 0.5
+var victory_throw_guard := 0.0
 var phase := "menu"
 var player := Vector2(105, 485)
 var cousin := Vector2(282, 310)
@@ -122,6 +125,8 @@ func _notification(what: int) -> void:
 		queue_redraw()
 
 func _process(delta: float) -> void:
+	if phase == "result":
+		victory_throw_guard = maxf(0.0, victory_throw_guard - delta)
 	if phase == "fight":
 		residue += minf(delta, 0.15)
 		while residue >= 1.0/60.0 and phase == "fight":
@@ -490,6 +495,7 @@ func _update_balls(delta: float) -> void:
 
 func _end_game(won: bool) -> void:
 	phase = "result"
+	victory_throw_guard = VICTORY_THROW_GAP if won else 0.0
 	won_round = won
 	total += elapsed
 	if won:
@@ -548,6 +554,11 @@ func _input(event: InputEvent) -> void:
 		joystick_pos = _touch_pos(event.position)
 		joystick_vector = ((joystick_pos - joystick_home) / 51.0).limit_length()
 	if event is InputEventKey or event is InputEventJoypadButton:
+		# Check before ui_accept because Space and gamepad A share both bindings.
+		if phase == "result" and won_round and event.is_action("throw"):
+			if victory_throw_guard > 0.0 or event.is_action_released("throw"):
+				victory_throw_guard = VICTORY_THROW_GAP
+				return
 		if event.is_echo() or not event.is_pressed():
 			return
 		if phase == "fight":

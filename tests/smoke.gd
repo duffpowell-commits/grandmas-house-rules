@@ -193,6 +193,45 @@ func _test_ai_win() -> void:
 	game._touch_down(50, Vector2(195, 499))
 	_check(game.phase == "menu", "loss returns to menu")
 
+func _test_result_throw_burst() -> void:
+	# Called immediately after a projectile win. Exercise overlapping ui_accept
+	# bindings too, including a burst that lasts longer than the initial guard.
+	var score: int = game.points
+	var round_index: int = game.stage
+	var controls := InputMap.action_get_events("throw")
+	for index in 8:
+		var event: InputEvent = controls[index % controls.size()].duplicate()
+		event.pressed = true
+		game._input(event)
+		event.pressed = false
+		game._input(event)
+		_check(game.phase == "result" and game.stage == round_index and game.points == score,
+			"rapid throw skipped victory at tap %d (phase %s)" % [index+1,game.phase])
+		if game.phase != "result":
+			return
+		for tick in 20:
+			game._process(DT)
+	for tick in 20:
+		game._process(DT)
+	_check(game.phase == "result", "quiet time must not auto-advance")
+	var confirm: InputEvent = controls[0].duplicate()
+	# A release from a held throw ends the burst only after another quiet gap.
+	confirm.pressed = false
+	game._input(confirm)
+	confirm.pressed = true
+	game._input(confirm)
+	_check(game.phase == "result", "held throw release must not arm immediate confirmation")
+	confirm.pressed = false
+	game._input(confirm)
+	for tick in 40:
+		game._process(DT)
+	confirm.pressed = true
+	game._input(confirm)
+	_check(game.phase == "card" and game.stage == round_index + 1, "fresh throw confirms once after pause")
+
+
+	print("Victory guard: 8 taps across J/Z/Space/pad A, held release, fresh confirmation")
+
 func _test_player_win() -> void:
 	_begin()
 	# Controlled close-range collision fixture; health is never assigned.
@@ -208,7 +247,7 @@ func _test_player_win() -> void:
 		_step(1)
 		_step(30)
 	_check(game.cousin_hp == 0.0 and game.phase == "result" and game.result_text == "YOU WIN!", "player projectiles must win controlled collision fixture")
-	game._touch_down(50, Vector2(195, 499))
+	_test_result_throw_burst()
 	_check(game.phase == "card" and game.stage == 1, "win reaches Brother")
 
 func _test_ladder() -> void:
