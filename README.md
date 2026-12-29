@@ -26,3 +26,9 @@ Visit http://127.0.0.1:8080/ locally. The smoke scene disables score writes. It 
 The rival now approaches, plants, charges visibly toward a target power and recovers after releasing. Quick Hands accelerates the same timed charge for both sides. Later rounds have shorter pauses. Each approaching shot gets one roll decision when the rival is free to react. Both fighters coast on center ice. Button hit tests read the actual atlas opacity. The in-game backyard overlay draws nearby snow over the three color blocks in the source background. All original art files remain unchanged.
 
 The accompanying private evidence ZIP includes a normal-input touch driver, a separate cold-profile exercise and browser captures. Run these only with an isolated profile. The smoke suite in this repository never writes progress.
+
+## Dec 29 private jam polish
+
+The original music starts on first tap/key; the title menu Sound toggle (or M on the keyboard) mutes music and all effects and remembers the setting separately from score/Continue data. A release snaps toward the rival only within 23 degrees of facing, and the gold aim arrow previews that snap; movement, rolling, wind and cover still work the same. The existing stick and two action badges have larger touch footprints in portrait and landscape. Result copy and rule/perk cards use ordinary words without changing their data. See SOURCES.md for original audio and AI disclosure.
+
+Rebuild the procedural audio only if necessary: `python3 tools/generate_audio.py` (Python, NumPy, FFmpeg). The rendered clips are committed, so Godot builds do not require the generator.

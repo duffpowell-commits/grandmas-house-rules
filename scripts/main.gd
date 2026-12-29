@@ -14,10 +14,17 @@ const BALL_DAMAGE := 16.0
 const MAX_HP := 100.0
 const ROLL_TIME := 0.24
 const ROLL_COOLDOWN := 1.1
-const A_CENTER := Vector2(302, 724)
-const A_RADIUS := 38.0
-const B_CENTER := Vector2(337, 801)
-const B_RADIUS := 32.0
+const A_CENTER := Vector2(334, 737)
+const A_RADIUS := 51.0
+const B_CENTER := Vector2(238, 793)
+const B_RADIUS := 43.0
+const STICK_RADIUS := 75.0
+const STICK_TRAVEL := 62.0
+const STICK_THUMB_RADIUS := 28.0
+const AIM_ASSIST_ANGLE := deg_to_rad(23.0)
+const JamAudio := preload("res://scripts/jam_audio.gd")
+const MUTE_RECT := Rect2(120,650,150,36)
+var jam_audio: JamAudio
 
 # Throw also confirms menus. Require a quiet gap after the winning volley.
 const VICTORY_THROW_GAP := 0.5
@@ -105,6 +112,9 @@ var saved := {}
 
 func _ready() -> void:
 	action_pixels = Art.ATLAS.get_image()
+	jam_audio = JamAudio.new()
+	jam_audio.persist = persist_scores
+	add_child(jam_audio)
 	if persist_scores:
 		saved = _load_checkpoint()
 	get_window().title = "The Winter We Keep"
@@ -320,6 +330,7 @@ func _update_fight(delta: float) -> void:
 		coast[0] = 0.0
 		player_roll_cd = ROLL_COOLDOWN
 		player_roll_timer = ROLL_TIME
+		jam_audio.cue("roll")
 		player_roll_vector = movement.normalized() if movement.length() > 0.13 else facing
 		charging = false
 		charge = 0.0
@@ -343,11 +354,21 @@ func _update_fight(delta: float) -> void:
 	elif cousin_hp <= 0.0:
 		_end_game(true)
 
+# Snap only the launch direction and aim arrow, never movement or roll facing.
+# Wind, range, damage, cover and the rival's motion still apply as before.
+func _aim_direction() -> Vector2:
+	var target := cousin - player
+	if target.length_squared() > 0.0001:
+		var direction := target.normalized()
+		if absf(facing.angle_to(direction)) <= AIM_ASSIST_ANGLE + 0.000001:
+			return direction
+	return facing
+
 func _player_throw() -> void:
 	if player_throw_cd > 0.0 or player_roll_timer > 0.0:
 		return
 	var amount := charge
-	_spawn_ball(player, facing, false, amount)
+	_spawn_ball(player, _aim_direction(), false, amount)
 	player_throw_cd = 0.26 + amount * 0.45
 
 func _walk(direction: Vector2, side: int, delta: float) -> Vector2:
@@ -446,6 +467,7 @@ func _consider_roll() -> void:
 		coast[1] = 0.0
 		cousin_roll_cd = stats[1].roll_cd_s
 		cousin_roll_timer = ROLL_TIME
+		jam_audio.cue("roll")
 		cousin_roll_vector = velocity.orthogonal().normalized() * ai_flip
 		break
 
@@ -454,6 +476,7 @@ func _spawn_ball(origin: Vector2, direction: Vector2, from_cousin: bool, power: 
 	var tuning: Dictionary = stats[int(from_cousin)]
 	var speed := (BASE_BALL_SPEED + power * 72.0) * float(tuning.ball_speed_mul)
 	release[int(from_cousin)] = 0.165
+	jam_audio.cue("throw")
 	balls.append({
 		"pos": origin + dir * 19.0,
 		"vel": dir * speed + Vector2(tuning.world_vx_add, 0),
@@ -486,6 +509,7 @@ func _update_balls(delta: float) -> void:
 				player_hp = maxf(0.0, player_hp - ball["damage"])
 				hit = true
 		if hit:
+			jam_audio.cue("hit")
 			bursts.append({"at":ball.pos, "time":0.0})
 			hurt[0 if ball.enemy else 1] = 0.22
 			for j in range(7):
@@ -495,6 +519,7 @@ func _update_balls(delta: float) -> void:
 
 func _end_game(won: bool) -> void:
 	phase = "result"
+	jam_audio.cue("win" if won else "lose")
 	victory_throw_guard = VICTORY_THROW_GAP if won else 0.0
 	won_round = won
 	total += elapsed
@@ -522,18 +547,29 @@ func _layout() -> void:
 	origin = size * 0.5 - YARD.get_center() * zoom if wide else (size - Vector2(WIDTH, HEIGHT)*zoom)*0.5
 
 func _stick() -> Vector2:
-	return Vector2(195 - span/2 + 85,560) if wide else Vector2(91,755)
+	return Vector2(195 - span/2 + 88,590) if wide else Vector2(83,760)
 
 func _a() -> Vector2:
-	return Vector2(195 + span/2 - 106,495) if wide else A_CENTER
+	return Vector2(195 + span/2 - 60,512) if wide else A_CENTER
 
 func _b() -> Vector2:
-	return Vector2(195 + span/2 - 59,579) if wide else B_CENTER
+	return Vector2(195 + span/2 - 132,612) if wide else B_CENTER
 
 func _touch_pos(event_pos: Vector2) -> Vector2:
 	return (event_pos - origin) / zoom
 
 func _input(event: InputEvent) -> void:
+	if jam_audio != null and event.is_pressed() and not event.is_echo():
+		var pointer_press: bool = event is InputEventScreenTouch or (event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT)
+		var mute_key: bool = event is InputEventKey and (event.physical_keycode == KEY_M or event.keycode == KEY_M)
+		# If the first gesture is mute, apply its preference before unlocking audio.
+		# That avoids even a brief music start when the player explicitly requests silence.
+		if phase == "menu" and (mute_key or (pointer_press and MUTE_RECT.has_point(_touch_pos(event.position)))):
+			jam_audio.toggle()
+			jam_audio.activate()
+			return
+		if pointer_press or event is InputEventKey or event is InputEventJoypadButton:
+			jam_audio.activate()
 	if event is InputEventScreenTouch:
 		var pos := _touch_pos(event.position)
 		if event.pressed:
@@ -543,7 +579,7 @@ func _input(event: InputEvent) -> void:
 	elif event is InputEventScreenDrag:
 		if event.index == joystick_id:
 			joystick_pos = _touch_pos(event.position)
-			joystick_vector = ((joystick_pos - joystick_home) / 51.0).limit_length()
+			joystick_vector = ((joystick_pos - joystick_home) / STICK_TRAVEL).limit_length()
 	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		var pos := _touch_pos(event.position)
 		if event.pressed:
@@ -552,7 +588,7 @@ func _input(event: InputEvent) -> void:
 			_touch_up(1000)
 	elif event is InputEventMouseMotion and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and joystick_id == 1000:
 		joystick_pos = _touch_pos(event.position)
-		joystick_vector = ((joystick_pos - joystick_home) / 51.0).limit_length()
+		joystick_vector = ((joystick_pos - joystick_home) / STICK_TRAVEL).limit_length()
 	if event is InputEventKey or event is InputEventJoypadButton:
 		# Check before ui_accept because Space and gamepad A share both bindings.
 		if phase == "result" and won_round and event.is_action("throw"):
@@ -580,7 +616,9 @@ func _button_hit(pos: Vector2, key: String, center: Vector2, radius: float) -> b
 
 func _touch_down(id: int, pos: Vector2) -> void:
 	if phase == "menu":
-		if CONTINUE_RECT.has_point(pos) and not saved.is_empty():
+		if MUTE_RECT.has_point(pos):
+			jam_audio.toggle()
+		elif CONTINUE_RECT.has_point(pos) and not saved.is_empty():
 			_continue_run()
 		elif PLAY.has_point(pos) or DAILY.has_point(pos):
 			_run_start(DAILY.has_point(pos))
@@ -598,11 +636,11 @@ func _touch_down(id: int, pos: Vector2) -> void:
 		elif DAILY.has_point(pos) and (not won_round or stage == 4):
 			_run_start(daily, daily)
 	elif phase == "fight":
-		if pos.distance_to(_stick()) <= 55 and joystick_id == -1:
+		if pos.distance_to(_stick()) <= STICK_RADIUS and joystick_id == -1:
 			joystick_id = id
 			joystick_home = _stick()
 			joystick_pos = pos
-			joystick_vector = ((pos - joystick_home) / 51.0).limit_length()
+			joystick_vector = ((pos - joystick_home) / STICK_TRAVEL).limit_length()
 		elif _button_hit(pos,"A",_a(),A_RADIUS):
 			if a_touch_id == -1:
 				a_touch_id = id
@@ -651,6 +689,9 @@ func _icon(key: String, center: Vector2, extent: Vector2, tint := Color.WHITE, f
 	dst.size.x *= fraction
 	draw_texture_rect_region(Art.ATLAS,dst,src,tint)
 
+func _result_summary() -> String:
+	return "%d %s   •   %d points   •   %.1f s" % [wins, "win" if wins == 1 else "wins", points, total]
+
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO,size), Color("#1a3663"))
 	draw_set_transform(origin,0,Vector2.ONE*zoom)
@@ -682,6 +723,7 @@ func _draw() -> void:
 				_text("Enter or A   •   Tab or B for daily",Vector2(195,624),14)
 			else:
 				_button(CONTINUE_RECT,"CONTINUE   /   %d OF 5" % (int(saved.wins)+1), Color.WHITE)
+			_button(MUTE_RECT, "MUTED" if jam_audio.muted else "SOUND ON", ICE)
 		elif phase == "card":
 			_text("%d / 5    •    %s    %s" % [stage+1, YARDS[yard],day],Vector2(195,211),16,ICE)
 			_text(Content.RIVALS[stage].name.to_upper(),Vector2(195,259),34)
@@ -699,7 +741,7 @@ func _draw() -> void:
 			var advance := won_round and stage < 4
 			_text("ROUND %d   /   %s" % [stage+1,YARDS[yard]],Vector2(195,223),18,ICE)
 			_text("CUP CHAMPION" if wins == 5 else result_text,Vector2(195,287),35,GOLD)
-			_text("%d wins   •   %d points   •   %.1f s" % [wins, points, total],Vector2(195,337))
+			_text(_result_summary(),Vector2(195,337))
 			_text("Next: " + Content.RIVALS[stage+1].name if advance else MEDALS[medal],Vector2(195,386),24,ICE)
 			if not advance and medal > 0:
 				_icon(MEDALS[medal].to_lower(),Vector2(107,375),Vector2(32,40))
@@ -746,17 +788,15 @@ func _draw_fight() -> void:
 		draw_rect(Rect2(p.pos,Vector2(4,4)),Color("#4982b6"))
 	for fx in bursts:
 		_icon("burst%d"%mini(2,int(fx.time/0.08)),fx.at,Vector2(40,40))
-	_icon("stick",_stick(),Vector2(110,110))
-	_icon("thumb",_stick()+joystick_vector*33,Vector2(40,40))
+	_icon("stick",_stick(),Vector2.ONE*STICK_RADIUS*2)
+	_icon("thumb",_stick()+joystick_vector*(STICK_RADIUS-STICK_THUMB_RADIUS),Vector2.ONE*STICK_THUMB_RADIUS*2)
 	_icon("A",_a(),Vector2.ONE*A_RADIUS*2,Color.WHITE if player_throw_cd <= 0 else Color.GRAY)
 	_icon("B",_b(),Vector2.ONE*B_RADIUS*2,Color.WHITE if player_roll_cd <= 0 else Color.GRAY)
-	var bar := Vector2(right-55,420) if wide else Vector2(159,750)
+	var bar := Vector2(right-45,408) if wide else Vector2(178,714)
 	draw_rect(Rect2(bar-Vector2(4,28),Vector2(98,42)),INK)
 	draw_rect(Rect2(bar,Vector2(90,9)),Color("#44577c"))
 	draw_rect(Rect2(bar,Vector2(charge*90,9)),GOLD)
 	_text("CHARGE",bar+Vector2(45,-9),14)
-	draw_rect(Rect2(_b()-Vector2(94,12),Vector2(55,24)),INK)
-	_text("ROLL",_b()-Vector2(66,-5),14)
 
 func _actor(side: int) -> void:
 	var at := player if side == 0 else cousin
@@ -786,9 +826,10 @@ func _actor(side: int) -> void:
 		var bar := Vector2(at.x-21,maxf(YARD.position.y+3,at.y-52))
 		draw_rect(Rect2(bar,Vector2(42,8)),INK)
 		draw_rect(Rect2(bar+Vector2(2,2),Vector2(38*ai_charge/ai_goal,4)),GOLD)
-	var tip := at + look*30
-	var normal := look.orthogonal()
+	var aim_look := _aim_direction() if side == 0 else look
+	var tip := at + aim_look*30
+	var normal := aim_look.orthogonal()
 	for layer in 3:
 		var radius := 11.0 - layer*2.5
 		var color: Color = [Color.WHITE,INK,GOLD if side == 0 else PINK][layer]
-		draw_colored_polygon(PackedVector2Array([tip+look*radius,tip-look*radius+normal*radius,tip-look*radius-normal*radius]),color)
+		draw_colored_polygon(PackedVector2Array([tip+aim_look*radius,tip-aim_look*radius+normal*radius,tip-aim_look*radius-normal*radius]),color)

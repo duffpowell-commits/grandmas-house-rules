@@ -46,10 +46,10 @@ func _player_ball() -> Dictionary:
 
 func _test_reset() -> void:
 	_begin()
-	_touch(11, Vector2(91, 755), true)
-	_touch(12, Vector2(302, 724), true)
+	_touch(11, game._stick(), true)
+	_touch(12, game._a(), true)
 	_step(2)
-	_touch(13, Vector2(337, 801), true)
+	_touch(13, game._b(), true)
 	_step(1)
 	_check(game.previous_throw and game.previous_dodge, "fixture must set both action edges")
 	game._end_game(false)
@@ -60,16 +60,16 @@ func _test_reset() -> void:
 	_check(not game.previous_throw and not game.previous_dodge, "new duel must clear action edges")
 	_check(game.a_touch_id == -1 and game.b_touch_id == -1 and game.joystick_id == -1, "new duel must clear touch ownership")
 	_check(not game.charging and is_zero_approx(game.charge) and game.joystick_vector == Vector2.ZERO, "new duel must clear charge and joystick")
-	_touch(21, Vector2(302, 724), true)
+	_touch(21, game._a(), true)
 	_step(2)
 	_check(game.charging, "first new A press must charge")
-	_touch(21, Vector2(302, 724), false)
+	_touch(21, game._a(), false)
 	_step(1)
 	_player_ball()
-	_touch(22, Vector2(337, 801), true)
+	_touch(22, game._b(), true)
 	_step(1)
 	_check(game.player_roll_timer > 0.0, "first new B press must roll")
-	_touch(22, Vector2(337, 801), false)
+	_touch(22, game._b(), false)
 	# A held physical button from the previous duel must not create a new edge.
 	Input.action_press("throw")
 	Input.action_press("dodge")
@@ -91,33 +91,151 @@ func _test_reset() -> void:
 	Input.action_release("dodge")
 
 func _test_hitboxes() -> void:
-	for viewport in [Vector2(390, 844), Vector2(1280, 720)]:
+	for viewport in [Vector2(360,640), Vector2(390,844), Vector2(412,780), Vector2(844,390), Vector2(667,375), Vector2(1280,720)]:
 		_begin()
 		game.size = viewport
-		# Points inside old rectangles but outside the visible circles, and off-canvas.
-		var a := Vector2(302,724) if viewport.x < viewport.y else Vector2(195 + 1280.0/720*280 - 106,495)
-		var b := Vector2(337,801) if viewport.x < viewport.y else Vector2(195 + 1280.0/720*280 - 59,579)
-		for point in [a+Vector2(35,35),b-Vector2(30,30),Vector2(260, 690), Vector2(340, 685), Vector2(260, 790), Vector2(385, 820), Vector2(400, 724)]:
+		var is_wide: bool = viewport.x > viewport.y
+		var span: float = minf(1100, viewport.x / minf(viewport.x/730,viewport.y/560)) if is_wide else 390.0
+		var a := Vector2(195 + span/2 - 60,512) if is_wide else Vector2(334,737)
+		var b := Vector2(195 + span/2 - 132,612) if is_wide else Vector2(238,793)
+		var stick := Vector2(195 - span/2 + 88,590) if is_wide else Vector2(83,760)
+		_check(game._a().is_equal_approx(a) and game._b().is_equal_approx(b) and game._stick().is_equal_approx(stick), "approved control placement " + str(viewport))
+		_check(game.A_RADIUS == 51 and game.B_RADIUS == 43 and game.STICK_RADIUS == 75 and game.STICK_TRAVEL == 62 and game.STICK_THUMB_RADIUS == 28, "approved control sizes")
+		for spec in [[stick,75.0],[a,51.0],[b,43.0]]:
+			var center: Vector2 = spec[0]
+			var r: float = spec[1]
+			var bounds := Rect2(center - Vector2.ONE*r,Vector2.ONE*r*2)
+			var screen_bounds := Rect2(game.origin + bounds.position*game.zoom,bounds.size*game.zoom)
+			_check(Rect2(Vector2.ZERO,viewport).encloses(screen_bounds), "control stays wholly on-screen")
+			_check(not bounds.intersects(game.YARD), "control does not obscure duel yard")
+		var mute_bounds := Rect2(game.origin + game.MUTE_RECT.position*game.zoom,game.MUTE_RECT.size*game.zoom)
+		_check(Rect2(Vector2.ZERO,viewport).encloses(mute_bounds) and not game.MUTE_RECT.intersects(game.CONTINUE_RECT),"menu mute fits beside existing choices")
+		# Preserve transparent corners, including the outer part of each new badge.
+		for point in [a+Vector2(46,46),b+Vector2(39,39),a-Vector2(49,49),b-Vector2(41,41)]:
 			_touch(31, point, true)
-			_check(game.a_touch_id == -1 and game.b_touch_id == -1, "off-circle touch activated A/B at %s in %s" % [point, viewport])
+			_check(game.a_touch_id == -1 and game.b_touch_id == -1, "transparent corner at %s in %s" % [point, viewport])
 			_touch(31, point, false)
-		_touch(35,a+Vector2(-30,-27),true)
-		_touch(36,b+Vector2(-21,-27),true)
-		_check(game.a_touch_id == 35 and game.b_touch_id == 36,"opaque badge hits in "+str(viewport))
+		# Actual atlas opacity inside the new, larger footprint (previous radii 38/32).
+		_touch(35,a+Vector2(-40,-36),true)
+		_touch(36,b+Vector2(-28,-36),true)
+		_check(game.a_touch_id == 35 and game.b_touch_id == 36,"enlarged opaque badge area " + str(viewport))
 		_touch(35,a,false)
 		_touch(36,b,false)
-		for blank in [a-Vector2(37,37),b-Vector2(31,31),a+Vector2(31,28),b+Vector2(27,28)]:
-			_touch(37,blank,true)
-			_check(game.a_touch_id == -1 and game.b_touch_id == -1,"transparent corners")
-			_touch(37,blank,false)
+		_touch(38,stick+Vector2(73,0),true)
+		_check(game.joystick_id == 38 and game.joystick_vector.is_equal_approx(Vector2.RIGHT),"enlarged stick edge and full travel")
 		_touch(32, a, true)
-		_check(game.a_touch_id == 32 and game.b_touch_id == -1, "visible A midpoint")
+		_check(game.a_touch_id == 32 and game.b_touch_id == -1, "stick + visible A midpoint")
 		_touch(33, a + Vector2(1,6), true)
 		_check(game.a_touch_id == 32 and game.b_touch_id == -1, "second A touch must not fall through to B")
 		_touch(34, b, true)
-		_check(game.b_touch_id == 34, "visible B midpoint supports simultaneous A/B")
-		_touch(32, Vector2(302, 724), false)
-		_touch(34, Vector2(337, 801), false)
+		_check(game.b_touch_id == 34 and game.joystick_id == 38, "simultaneous stick/A/B")
+		_touch(32, a, false)
+		_touch(34, b, false)
+		_touch(38,stick,false)
+		_check(game.joystick_vector == Vector2.ZERO and game.a_touch_id == -1 and game.b_touch_id == -1, "all enlarged touch ownership clears")
+		_touch(39,stick+Vector2(76,0),true)
+		_check(game.joystick_id == -1, "outside enlarged stick remains inactive")
+		_touch(39,stick,false)
+
+func _test_aim_assist() -> void:
+	game.size = Vector2(390,844)
+	game.rule = 4
+	for angle in [-180.0,-90.0,-24.0,-23.1,-23.0,-22.9,-12.0,0.0,12.0,22.9,23.0,23.1,24.0,90.0,180.0]:
+		_begin()
+		game.player = Vector2(195,415)
+		game.facing = Vector2.RIGHT
+		game.cousin_throw_cd = 999
+		game.cousin_roll_cd = 999
+		var target := Vector2.RIGHT.rotated(deg_to_rad(angle))
+		game.cousin = game.player + target*140
+		_touch(44, game._a(), true)
+		_step(2)
+		# Hold remains normal. Fix rival location at release to test exact boundary.
+		game.cousin = game.player + target*140
+		var expected := target if absf(angle) <= 23.0 else Vector2.RIGHT
+		_check(game._aim_direction().is_equal_approx(expected), "aim arrow at %.1f degrees" % angle)
+		_touch(44, game._a(), false)
+		_step(1)
+		var ball := _player_ball()
+		_check((ball.vel as Vector2).normalized().is_equal_approx(expected), "actual release at %.1f degrees" % angle)
+		_check(game.facing == Vector2.RIGHT, "assist must not mutate facing")
+	_begin()
+	game.player = Vector2(195,415)
+	game.cousin = game.player + Vector2.RIGHT.rotated(deg_to_rad(20))*140
+	_touch(43,game._b(),true)
+	_step(1)
+	_check(game.player_roll_vector == Vector2.RIGHT and game.player_roll_timer > 0,"roll follows movement, not assisted aim")
+	_touch(43,game._b(),false)
+	game.cousin = game.player
+	_check(game._aim_direction() == game.facing, "coincident fighters keep facing")
+	game.rule = 0
+	print("Aim assist: 15 signed angles including 22.9/23.0/23.1, real releases, arrow, roll, coincident target")
+
+func _test_audio_and_copy() -> void:
+	game.phase = "menu"
+	game.jam_audio.muted = false
+	_check(game.jam_audio.music.stream.loop, "music is configured to loop")
+	# This game's test instance never writes settings or real scores.
+	_touch(54, game.MUTE_RECT.get_center(), true)
+	_check(game.jam_audio.muted and not game.jam_audio.music.playing, "menu mute stops music")
+	await create_timer(0.12).timeout
+	_touch(54,game.MUTE_RECT.get_center(),false)
+	_touch(55,game.MUTE_RECT.get_center(),true)
+	_check(not game.jam_audio.muted and game.jam_audio.music.playing, "menu unmute resumes music")
+	await create_timer(0.12).timeout
+	_touch(55,game.MUTE_RECT.get_center(),false)
+	game._run_start(false)
+	game._begin_fight()
+	var m := InputEventKey.new()
+	m.physical_keycode = KEY_M
+	m.pressed = true
+	game._input(m)
+	_check(not game.jam_audio.muted, "no third action in fight")
+	# Cold instance roundtrip with a unique isolated preference file.
+	var test_path := "user://winter_audio_test_%d.cfg" % OS.get_process_id()
+	var first = game.JamAudio.new()
+	first.prefs_path = test_path
+	root.add_child(first)
+	_check(not first.muted and not first.activated and not first.music.playing, "fresh settings and no autoplay")
+	first.activate()
+	_check(first.music.playing,"gesture starts music")
+	for cue in ["throw","hit","roll","win","lose"]:
+		first.cue(cue)
+		_check(first.players[cue].playing, "sound cue " + cue)
+	# Let the mixer own the streams before stopping them (headless driver too).
+	await create_timer(0.24).timeout
+	first.toggle()
+	_check(first.muted and not first.music.playing,"mute stops loop")
+	for cue in first.players:
+		_check(not first.players[cue].playing, "mute stops " + cue)
+		first.cue(cue)
+		_check(not first.players[cue].playing, "mute suppresses " + cue)
+	await create_timer(0.15).timeout
+	first.free()
+	var second = game.JamAudio.new()
+	second.prefs_path = test_path
+	root.add_child(second)
+	second.activate()
+	_check(second.muted and not second.music.playing,"fresh instance remembers muted state")
+	second.toggle()
+	_check(second.music.playing,"unmute restores sound")
+	await create_timer(0.10).timeout
+	second.stop_all()
+	await create_timer(0.15).timeout
+	second.free()
+	var third = game.JamAudio.new()
+	third.prefs_path = test_path
+	root.add_child(third)
+	_check(not third.muted and not third.music.playing,"fresh instance remembers unmuted state without autoplay")
+	third.free()
+	_check(DirAccess.remove_absolute(test_path) == OK,"isolated audio fixture cleanup")
+	for count in [0,1,2,5]:
+		game.wins = count
+		var expected := "%d %s" % [count, "win" if count == 1 else "wins"]
+		_check(game._result_summary().begins_with(expected + "   •"),"result pluralization")
+	for card in game.Content.RULES + game.Content.RIVALS:
+		_check(not "px/s" in card.card and not " s " in card.card and not "%" in card.card and not "aim error" in card.card,"plain words card: "+card.name)
+	print("Audio: 5 cues, first gesture, menu-only mute, cold mute/unmute; singular/plural and 11 cards")
 
 func _test_charge_aim_and_roll() -> void:
 	game.size = Vector2(390,844)
@@ -127,9 +245,9 @@ func _test_charge_aim_and_roll() -> void:
 	_step(3)
 	Input.action_release("move_up")
 	_check(game.facing.is_equal_approx(Vector2.UP), "movement must establish facing")
-	_touch(41, Vector2(302, 724), true)
+	_touch(41, game._a(), true)
 	_step(1)
-	_touch(41, Vector2(302, 724), false)
+	_touch(41, game._a(), false)
 	_step(1)
 	var quick := _player_ball().duplicate()
 	_check((quick["vel"] as Vector2).normalized().is_equal_approx(Vector2.UP), "tap aim must follow last facing")
@@ -138,10 +256,10 @@ func _test_charge_aim_and_roll() -> void:
 	Input.action_press("move_left")
 	_step(3)
 	Input.action_release("move_left")
-	_touch(42, Vector2(302, 724), true)
+	_touch(42, game._a(), true)
 	_step(60)
 	_check(game.charging and game.charge > 0.98, "hold must build full charge before release")
-	_touch(42, Vector2(302, 724), false)
+	_touch(42, game._a(), false)
 	_step(1)
 	var charged := _player_ball()
 	_check((charged["vel"] as Vector2).normalized().is_equal_approx(Vector2.LEFT), "charged aim must follow facing")
@@ -150,7 +268,7 @@ func _test_charge_aim_and_roll() -> void:
 	_begin()
 	var start: Vector2 = game.player
 	var hp: float = game.player_hp
-	_touch(43, Vector2(337, 801), true)
+	_touch(43, game._b(), true)
 	_step(1)
 	_check(game.player_roll_timer > 0.0 and game.player_roll_cd > 0.0, "B must start roll and cooldown")
 	# A rival projectile passes directly through the rolling player.
@@ -161,12 +279,12 @@ func _test_charge_aim_and_roll() -> void:
 	_check(game.player.x - start.x > 60.0, "roll must displace player along facing")
 	_step(65)
 	_check(game.player_roll_timer <= 0.0, "holding B must not retrigger on cooldown expiry")
-	_touch(43, Vector2(337, 801), false)
+	_touch(43, game._b(), false)
 	_step(1)
-	_touch(44, Vector2(337, 801), true)
+	_touch(44, game._b(), true)
 	_step(1)
 	_check(game.player_roll_timer > 0.0, "fresh B press after cooldown must roll")
-	_touch(44, Vector2(337, 801), false)
+	_touch(44, game._b(), false)
 
 func _test_ai_win() -> void:
 	_begin()
@@ -241,9 +359,9 @@ func _test_player_win() -> void:
 		if game.phase != "fight":
 			break
 		game.cousin = game.player + Vector2.RIGHT * 28.0
-		_touch(51, Vector2(302, 724), true)
+		_touch(51, game._a(), true)
 		_step(1)
-		_touch(51, Vector2(302, 724), false)
+		_touch(51, game._a(), false)
 		_step(1)
 		_step(30)
 	_check(game.cousin_hp == 0.0 and game.phase == "result" and game.result_text == "YOU WIN!", "player projectiles must win controlled collision fixture")
@@ -262,7 +380,7 @@ func _test_ladder() -> void:
 			if game.phase != "fight":
 				break
 			game.cousin = game.player + Vector2.RIGHT * 28
-			game._touch_down(1,Vector2(302,724))
+			game._touch_down(1,game._a())
 			game._touch_up(1)
 			_step(31)
 		_check(game.won_round and game.wins == i + 1, "real shots clear round")
@@ -370,13 +488,13 @@ func _test_inputs() -> void:
 	button.pressed = false
 	Input.parse_input_event(button.duplicate())
 	Input.flush_buffered_events()
-	_touch(6,Vector2(302,724),true)
+	_touch(6,game._a(),true)
 	_step(3)
-	_touch(6,Vector2(302,724),false)
-	_touch(7,Vector2(337,801),true)
+	_touch(6,game._a(),false)
+	_touch(7,game._b(),true)
 	_step(1)
 	_check(game.balls.is_empty() and not game.charging, "roll cancels simultaneous release")
-	_touch(7,Vector2(337,801),false)
+	_touch(7,game._b(),false)
 	game._begin_fight()
 	game._spawn_ball(game.cousin+Vector2(50,0),Vector2.RIGHT,false,0)
 	_step(1)
@@ -385,8 +503,8 @@ func _test_inputs() -> void:
 	_step(1)
 	_check(game.cousin_roll_cd == 0, "no dodge for off-axis miss")
 	game._begin_fight()
-	_touch(8,Vector2(91,755),true)
-	_touch(9,Vector2(302,724),true)
+	_touch(8,game._stick(),true)
+	_touch(9,game._a(),true)
 	_step(1)
 	game.size = Vector2(844,390)
 	_check(game.a_touch_id == -1 and not game.charging and game.joystick_id == -1,"rotation clears input")
@@ -473,6 +591,9 @@ func _run() -> void:
 	game.persist_scores = false
 	root.add_child(game)
 	game.set_process(false)
+	# Tight fixed-tick simulations cannot let real audio drain between throws.
+	# Keep them silent and exercise all actual players separately below.
+	game.jam_audio.muted = true
 	await process_frame
 	_check(game.phase == "menu", "must open menu")
 	game._touch_down(50, Vector2(195, 490))
@@ -494,7 +615,13 @@ func _run() -> void:
 	_test_rules()
 	_test_inputs()
 	_test_corrections()
+	_test_aim_assist()
+	await _test_audio_and_copy()
+	game.jam_audio.stop_all()
+	await create_timer(0.15).timeout
 	game.queue_free()
+	await process_frame
+	await create_timer(0.15).timeout
 	if failures.is_empty():
 		print("LADDER SMOKE PASS: 30 pairings, cooldown, threat, cover, ice, gold, daily retry: menu/card/duel, equal slush, clean restart, touch circles at both sizes, tap/hold, aim, dodge, collision wins, menu return")
 		quit(0)
