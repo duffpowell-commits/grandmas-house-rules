@@ -214,6 +214,50 @@ func _test_audio_and_copy() -> void:
 	first.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
 	first.activate()
 	_check(not first.music.stream_paused and first.music.playing, "a press resumes music without focus-in")
+	# Overlapping reasons to be away: one of them ending is not a return.
+	# Each step is [event, document.hidden at that moment, should be silent].
+	for steps in [
+		# Click outside the frame, switch tab away and back, then re-enter.
+		[["blur",false,true],["visibilitychange",true,true],["visibilitychange",false,true],["focus",false,false]],
+		# Focus reported before the page is visible again.
+		[["visibilitychange",true,true],["blur",true,true],["focus",true,true],["visibilitychange",false,false]],
+		# Hidden and shown with no blur at all.
+		[["visibilitychange",true,true],["visibilitychange",false,false]],
+	]:
+		for step in steps:
+			first._page_event(step[0], step[1])
+			_check(first.music.stream_paused == step[2], "overlap %s: %s hidden=%s" % [steps.map(func(s): return s[0]), step[0], step[1]])
+			first.cue("hit")
+			_check(first.players["hit"].playing != step[2], "overlap cue: %s hidden=%s" % [step[0], step[1]])
+	# Engine focus or resume cannot override a hidden page or a lost frame focus.
+	for back in [Node.NOTIFICATION_APPLICATION_FOCUS_IN, Node.NOTIFICATION_APPLICATION_RESUMED]:
+		first._page_event("visibilitychange", true)
+		first.notification(back)
+		_check(first.music.stream_paused, "engine return while the page is hidden stays silent")
+		first._page_event("visibilitychange", false)
+		_check(not first.music.stream_paused, "shown again after engine return resumes")
+		first._page_event("blur", false)
+		first.notification(back)
+		_check(first.music.stream_paused, "engine return while the frame is unfocused stays silent")
+		first._page_event("focus", false)
+	# Paused and unfocused natively: both have to end, in either order.
+	for order in [[Node.NOTIFICATION_APPLICATION_FOCUS_IN, Node.NOTIFICATION_APPLICATION_RESUMED], [Node.NOTIFICATION_APPLICATION_RESUMED, Node.NOTIFICATION_APPLICATION_FOCUS_IN]]:
+		first.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+		first.notification(Node.NOTIFICATION_APPLICATION_PAUSED)
+		first.notification(order[0])
+		_check(first.music.stream_paused, "one of two native returns stays silent")
+		first.notification(order[1])
+		_check(not first.music.stream_paused, "both native returns resume")
+	# A real press is genuine input: it ends lost focus, but not a hidden page.
+	first._page_event("blur", false)
+	first._page_event("visibilitychange", true)
+	first.activate()
+	_check(first.music.stream_paused, "a press cannot unpause a hidden page")
+	first._page_event("blur", true)
+	first._page_event("visibilitychange", false)
+	_check(first.music.stream_paused, "shown but unfocused waits for input")
+	first.activate()
+	_check(not first.music.stream_paused and first.music.playing, "a press resumes after click-away and tab return")
 	for cue in ["throw","hit","roll","win","lose"]:
 		first.cue(cue)
 		_check(first.players[cue].playing, "sound cue " + cue)

@@ -13,6 +13,11 @@ var prefs_path := PREFS
 var persist := true
 var muted := false
 var activated := false
+# Separate reasons to be silent. One of them ending never clears another.
+var page_hidden := false
+var page_unfocused := false
+var app_unfocused := false
+var app_paused := false
 var away := false
 var web_leave: JavaScriptObject
 var music: AudioStreamPlayer
@@ -50,21 +55,33 @@ func _watch_browser() -> void:
 	window.addEventListener("focus", web_leave)
 
 func _on_browser_focus(args: Array) -> void:
-	var type := str(args[0].type)
-	if type == "visibilitychange":
-		_set_away(JavaScriptBridge.get_interface("document").hidden)
-	else:
-		_set_away(type == "blur")
+	_page_event(str(args[0].type), JavaScriptBridge.get_interface("document").hidden)
+
+func _page_event(type: String, hidden: bool) -> void:
+	page_hidden = hidden
+	if type == "blur":
+		page_unfocused = true
+	elif type == "focus":
+		page_unfocused = false
+	_update_away()
 
 func _notification(what: int) -> void:
 	match what:
-		NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_APPLICATION_PAUSED:
-			_set_away(true)
-		NOTIFICATION_APPLICATION_FOCUS_IN, NOTIFICATION_APPLICATION_RESUMED:
-			_set_away(false)
+		NOTIFICATION_APPLICATION_FOCUS_OUT:
+			app_unfocused = true
+		NOTIFICATION_APPLICATION_FOCUS_IN:
+			app_unfocused = false
+		NOTIFICATION_APPLICATION_PAUSED:
+			app_paused = true
+		NOTIFICATION_APPLICATION_RESUMED:
+			app_paused = false
+		_:
+			return
+	_update_away()
 
-func _set_away(value: bool) -> void:
+func _update_away() -> void:
 	# Browsers keep playing a hidden tab's audio, so the game has to pause it.
+	var value := page_hidden or page_unfocused or app_unfocused or app_paused
 	if away == value or music == null:
 		return
 	away = value
@@ -76,8 +93,12 @@ func _set_away(value: bool) -> void:
 func activate() -> void:
 	# Called from a real input press, not startup; respects browser autoplay.
 	# A press also means the player is back, even if focus-in never arrived.
-	_set_away(false)
-	if activated:
+	# Only the page itself can say that it is visible again.
+	page_unfocused = false
+	app_unfocused = false
+	app_paused = false
+	_update_away()
+	if activated or away:
 		return
 	activated = true
 	if not muted:
