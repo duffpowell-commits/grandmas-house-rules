@@ -1,6 +1,6 @@
 # The Winter We Keep
 
-Private Godot 4.8 / GDScript candidate. Keep the original repository and application identifiers for save compatibility. No release or submission.
+Godot 4.8 / GDScript. The source is public; this build has not been released or entered in a jam. Keep the original repository and application identifiers for save compatibility.
 
 ## Play
 Select Play Ladder or Daily. Use WASD, arrows, D-pad or the left stick on screen to face and move. A (J, Z or Space) throws on release. Hold for greater size, speed, range and damage. B (K or X) rolls in your facing direction and cancels a charge. Enter advances cards, Tab selects daily or replay. Cards show the opponent perk and the rule shared by both players. Ice is the blue disk. Snowbanks block both players and shots unless No Hiding is active.
@@ -29,6 +29,6 @@ The accompanying private evidence ZIP includes a normal-input touch driver, a se
 
 ## Dec 29 private jam polish
 
-The original music starts on first tap/key; the title menu Sound toggle (or M on the keyboard) mutes music and all effects and remembers the setting separately from score/Continue data. A release snaps toward the rival only within 23 degrees of facing, and the gold aim arrow previews that snap; movement, rolling, wind and cover still work the same. The existing stick and two action badges have larger touch footprints in portrait and landscape. Result copy and rule/perk cards use ordinary words without changing their data. See SOURCES.md for original audio and AI disclosure.
+The original music starts on first tap/key; the title menu Sound toggle (or M on the keyboard) mutes music and all effects and remembers the setting separately from score/Continue data. Sound pauses when the player leaves the game (another tab, a locked phone) and resumes on return. A release snaps toward the rival only within 23 degrees of facing, and the gold aim arrow previews that snap; movement, rolling, wind and cover still work the same. The existing stick and two action badges have larger touch footprints in portrait and landscape. Result copy and rule/perk cards use ordinary words without changing their data. See SOURCES.md for original audio and AI disclosure.
 
 Rebuild the procedural audio only if necessary: `python3 tools/generate_audio.py` (Python, NumPy, FFmpeg). The rendered clips are committed, so Godot builds do not require the generator.

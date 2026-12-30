@@ -197,8 +197,23 @@ func _test_audio_and_copy() -> void:
 	first.prefs_path = test_path
 	root.add_child(first)
 	_check(not first.muted and not first.activated and not first.music.playing, "fresh settings and no autoplay")
+	first.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	first.notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
+	_check(not first.activated and not first.music.playing, "focus changes before a gesture never start music")
 	first.activate()
 	_check(first.music.playing,"gesture starts music")
+	# Leaving the game (other tab, locked phone) pauses; coming back resumes.
+	for pair in [[Node.NOTIFICATION_APPLICATION_FOCUS_OUT, Node.NOTIFICATION_APPLICATION_FOCUS_IN], [Node.NOTIFICATION_APPLICATION_PAUSED, Node.NOTIFICATION_APPLICATION_RESUMED]]:
+		first.notification(pair[0])
+		_check(first.music.stream_paused, "leaving the game pauses music")
+		first.cue("hit")
+		_check(not first.players["hit"].playing, "no sound cue while away")
+		first.notification(pair[1])
+		_check(not first.music.stream_paused and first.music.playing, "returning resumes music")
+	# A press always means the player is here, even if focus-in was never sent.
+	first.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	first.activate()
+	_check(not first.music.stream_paused and first.music.playing, "a press resumes music without focus-in")
 	for cue in ["throw","hit","roll","win","lose"]:
 		first.cue(cue)
 		_check(first.players[cue].playing, "sound cue " + cue)
@@ -210,6 +225,9 @@ func _test_audio_and_copy() -> void:
 		_check(not first.players[cue].playing, "mute stops " + cue)
 		first.cue(cue)
 		_check(not first.players[cue].playing, "mute suppresses " + cue)
+	first.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	first.notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
+	_check(first.muted and not first.music.playing, "leaving and returning stays muted")
 	await create_timer(0.15).timeout
 	first.free()
 	var second = game.JamAudio.new()
@@ -235,7 +253,7 @@ func _test_audio_and_copy() -> void:
 		_check(game._result_summary().begins_with(expected + "   •"),"result pluralization")
 	for card in game.Content.RULES + game.Content.RIVALS:
 		_check(not "px/s" in card.card and not " s " in card.card and not "%" in card.card and not "aim error" in card.card,"plain words card: "+card.name)
-	print("Audio: 5 cues, first gesture, menu-only mute, cold mute/unmute; singular/plural and 11 cards")
+	print("Audio: 5 cues, first gesture, menu-only mute, cold mute/unmute, pause when away; singular/plural and 11 cards")
 
 func _test_charge_aim_and_roll() -> void:
 	game.size = Vector2(390,844)
